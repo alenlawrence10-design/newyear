@@ -117,12 +117,6 @@ const pctx = petalCanvas.getContext('2d');
 const capEl = document.getElementById('cap');
 const nextBtn = document.getElementById('nextBtn');
 
-const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: true, powerPreference: 'high-performance' });
-if (!gl) {
-  document.body.innerHTML = '<p style="color:#fff;text-align:center;margin-top:45vh;font-family:sans-serif">WebGL2 is required for this scene.</p>';
-  return;
-}
-
 const isMobile = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
 const DURATION = 20.0;
 const SUN_ELEV = 4.4 * Math.PI / 180;
@@ -133,6 +127,263 @@ function rand() { _s = (_s * 1664525 + 1013904223) >>> 0; return _s / 4294967296
 const rnd = (a, b) => a + rand() * (b - a);
 const clamp = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x;
 const smooth = (a, b, x) => { const k = clamp((x - a) / (b - a)); return k * k * (3 - 2 * k); };
+
+let gl = null;
+let rafId = 0;
+
+function cleanupGL() {
+  if (rafId) cancelAnimationFrame(rafId);
+  if (gl) {
+    try {
+      const ext = gl.getExtension('WEBGL_lose_context');
+      if (ext) ext.loseContext();
+    } catch (_) {}
+    gl = null;
+  }
+}
+addEventListener('pagehide', cleanupGL);
+
+nextBtn.addEventListener('click', () => {
+  document.body.classList.add('leaving');
+  setTimeout(() => {
+    cleanupGL();
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: 'goNext' }, '*');
+    } else {
+      window.location.href = 'page6.html';
+    }
+  }, 820);
+});
+
+try {
+  gl = canvas.getContext('webgl2', {
+    antialias: false,
+    alpha: false,
+    depth: true,
+    stencil: false,
+    powerPreference: 'default'
+  });
+} catch (_) {
+  gl = null;
+}
+
+// --- HIGH-DENSITY COLORED MICRO-ASCII PORTRAIT FROM SAKURA PETALS ---
+const CHARS = " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
+const PORTRAIT_SOURCES = [
+  'portrait.jpg',
+  'portrait.jpeg',
+  'portrait.png',
+  'Screenshot 2026-12-31 041403.jpg',
+  'images/eyes.png'
+];
+let portraitImg = new Image();
+portraitImg.crossOrigin = 'anonymous';
+let srcIdx = 0;
+let portraitReady = false;
+let asciiCells = [];
+let bakedPortrait = null;
+const sakuraCanopyCenters = [];
+
+function buildAsciiPortrait() {
+  if (!portraitReady) return;
+  const cw = petalCanvas.width, ch = petalCanvas.height;
+  const aspect = portraitImg.width / portraitImg.height;
+  const targetH = Math.min(ch * 0.72, cw * 0.88 / aspect);
+  const targetW = targetH * aspect;
+  const ox = (cw - targetW) * 0.5;
+  const oy = (ch - targetH) * 0.5 - ch * 0.02;
+
+  const cols = isMobile ? 120 : 260;
+  const rows = Math.max(45, Math.round(cols / aspect * 0.62));
+  const off = document.createElement('canvas');
+  off.width = cols; off.height = rows;
+  const octx = off.getContext('2d');
+  octx.drawImage(portraitImg, 0, 0, cols, rows);
+
+  let data;
+  try {
+    data = octx.getImageData(0, 0, cols, rows).data;
+  } catch (err) {
+    return;
+  }
+
+  const cellW = targetW / cols;
+  const cellH = targetH / rows;
+  asciiCells = [];
+
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const nx = (x / (cols - 1)) * 2 - 1;
+      const ny = (y / (rows - 1)) * 2 - 1;
+      const mask = 1.0 - smooth(0.55, 1.15, Math.hypot(nx * 0.94, ny * 1.02));
+      if (mask <= 0.02) continue;
+
+      const idx = (y * cols + x) * 4;
+      const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      const ci = Math.min(CHARS.length - 1, Math.max(1, Math.floor(lum * CHARS.length)));
+      const glyph = CHARS[ci];
+
+      const treePt = sakuraCanopyCenters.length
+        ? sakuraCanopyCenters[(y * cols + x) % sakuraCanopyCenters.length]
+        : null;
+      const ang = rand() * Math.PI * 2;
+      const dist = Math.max(cw, ch) * rnd(0.55, 1.0);
+      const tx = ox + (x + 0.5) * cellW;
+      const ty = oy + (y + 0.5) * cellH;
+
+      asciiCells.push({
+        glyph, r, g, b, mask, tx, ty,
+        treePt,
+        fx: cw * 0.5 + Math.cos(ang) * dist,
+        fy: ch * 0.5 + Math.sin(ang) * dist,
+        rot0: rnd(0, Math.PI * 2),
+        delay: rnd(0, 0.32),
+        swirl: rnd(-1.4, 1.4),
+        fontPx: Math.max(2.6, Math.min(11, cellH * 1.25))
+      });
+    }
+  }
+  bakedPortrait = null;
+}
+
+function bakePortraitCanvas() {
+  const cw = petalCanvas.width, ch = petalCanvas.height;
+  const dpr = Math.min(window.devicePixelRatio || 1, isMobile ? 1.25 : 2);
+  const bcv = document.createElement('canvas');
+  bcv.width = Math.round(cw * dpr);
+  bcv.height = Math.round(ch * dpr);
+  const bctx = bcv.getContext('2d');
+  bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  bctx.textAlign = 'center';
+  bctx.textBaseline = 'middle';
+
+  for (let i = 0; i < asciiCells.length; i++) {
+    const c = asciiCells[i];
+    const rr = Math.min(255, Math.round(c.r * 1.05 + 14));
+    const gg = Math.min(255, Math.round(c.g * 0.98 + 6));
+    const bb = Math.min(255, Math.round(c.b * 1.02 + 12));
+    bctx.font = `700 ${c.fontPx.toFixed(2)}px "Courier New", Consolas, monospace`;
+    bctx.fillStyle = `rgba(${rr},${gg},${bb},${c.mask})`;
+    bctx.fillText(c.glyph, c.tx, c.ty);
+  }
+  bakedPortrait = bcv;
+}
+
+function tryLoadPortrait() {
+  if (srcIdx >= PORTRAIT_SOURCES.length) return;
+  portraitImg = new Image();
+  portraitImg.crossOrigin = 'anonymous';
+  portraitImg.onload = () => {
+    portraitReady = true;
+    buildAsciiPortrait();
+  };
+  portraitImg.onerror = () => {
+    srcIdx++;
+    tryLoadPortrait();
+  };
+  portraitImg.src = PORTRAIT_SOURCES[srcIdx];
+}
+tryLoadPortrait();
+
+function projectPoint(vp, p) {
+  if (!vp || !p) return null;
+  const x = vp[0] * p[0] + vp[4] * p[1] + vp[8]  * p[2] + vp[12];
+  const y = vp[1] * p[0] + vp[5] * p[1] + vp[9]  * p[2] + vp[13];
+  const w = vp[3] * p[0] + vp[7] * p[1] + vp[11] * p[2] + vp[15];
+  if (w <= 0.01) return null;
+  return {
+    x: (x / w * 0.5 + 0.5) * petalCanvas.width,
+    y: (-y / w * 0.5 + 0.5) * petalCanvas.height
+  };
+}
+
+function drawSakuraPortrait(t, vp) {
+  const cw = petalCanvas.width, ch = petalCanvas.height;
+  pctx.clearRect(0, 0, cw, ch);
+  if (!portraitReady || t < 12.6 || asciiCells.length === 0) return;
+
+  const progress = clamp((t - 12.6) / 4.2, 0, 1);
+  const settle = smooth(15.6, 18.4, t);
+  if (settle > 0.35) capEl.classList.add('show');
+
+  const halo = pctx.createRadialGradient(cw * 0.5, ch * 0.5, 16, cw * 0.5, ch * 0.5, Math.min(cw, ch) * 0.48);
+  halo.addColorStop(0, `rgba(18, 9, 20, ${0.78 * settle})`);
+  halo.addColorStop(0.65, `rgba(42, 16, 32, ${0.44 * settle})`);
+  halo.addColorStop(1, 'rgba(18, 8, 22, 0)');
+  pctx.fillStyle = halo;
+  pctx.fillRect(0, 0, cw, ch);
+
+  if (t > 18.8) {
+    if (!bakedPortrait) bakePortraitCanvas();
+    pctx.save();
+    pctx.globalAlpha = 0.94 + 0.06 * Math.sin(t * 1.6);
+    pctx.drawImage(bakedPortrait, 0, 0, cw, ch);
+    pctx.restore();
+    return;
+  }
+
+  pctx.textAlign = 'center';
+  pctx.textBaseline = 'middle';
+  const step = isMobile ? 2 : 1;
+
+  for (let i = 0; i < asciiCells.length; i += step) {
+    const c = asciiCells[i];
+    const lp = clamp((progress - c.delay * 0.45) / (1 - c.delay * 0.45), 0, 1);
+    if (lp <= 0) continue;
+    const e = 1 - Math.pow(1 - lp, 3);
+
+    const proj = projectPoint(vp, c.treePt);
+    const sx = proj ? proj.x : c.fx;
+    const sy = proj ? proj.y : c.fy;
+
+    const sw = (1 - e) * 95 * c.swirl;
+    const px = sx + (c.tx - sx) * e + Math.sin(lp * 3.5 + c.rot0) * sw;
+    const py = sy + (c.ty - sy) * e + Math.cos(lp * 3.5 + c.rot0) * sw;
+
+    const cmix = smooth(0.32, 0.95, e);
+    const rr = Math.min(255, Math.round(255 * (1 - cmix) + (c.r * 1.05 + 14) * cmix));
+    const gg = Math.min(255, Math.round(182 * (1 - cmix) + (c.g * 0.98 + 6)  * cmix));
+    const bb = Math.min(255, Math.round(208 * (1 - cmix) + (c.b * 1.02 + 12) * cmix));
+    const alpha = Math.min(1, lp * 2.2) * c.mask;
+
+    if (e < 0.58) {
+      pctx.save();
+      pctx.translate(px, py);
+      pctx.rotate(c.rot0 * (1 - e) + t * 1.8);
+      pctx.fillStyle = `rgba(${rr},${gg},${bb},${alpha * 0.9})`;
+      pctx.beginPath();
+      pctx.ellipse(0, 0, c.fontPx * 1.15, c.fontPx * 0.62, 0, 0, Math.PI * 2);
+      pctx.fill();
+      pctx.restore();
+    } else {
+      pctx.font = `700 ${c.fontPx.toFixed(2)}px "Courier New", Consolas, monospace`;
+      pctx.fillStyle = `rgba(${rr},${gg},${bb},${alpha})`;
+      pctx.fillText(c.glyph, px, py);
+    }
+  }
+}
+
+// Graceful 2D dusk + sakura portrait fallback if WebGL2 is unavailable
+if (!gl) {
+  canvas.style.background = 'linear-gradient(180deg, #3c225a 0%, #c84b68 48%, #f28c5c 76%, #1c1022 100%)';
+  const start2D = performance.now();
+  function resize2D() {
+    petalCanvas.width = innerWidth;
+    petalCanvas.height = innerHeight;
+    buildAsciiPortrait();
+  }
+  addEventListener('resize', resize2D);
+  resize2D();
+  nextBtn.classList.add('show');
+  function loop2D(now) {
+    rafId = requestAnimationFrame(loop2D);
+    const t = Math.min(20, 12.6 + (now - start2D) / 1000);
+    drawSakuraPortrait(t, null);
+  }
+  rafId = requestAnimationFrame(loop2D);
+  return;
+}
 
 function riverX(z) {
   return 7.0 * Math.sin(z * 0.035) + 3.0 * Math.sin(z * 0.083 + 1.0);
@@ -151,7 +402,7 @@ function vnoise(x, z, seed) {
   const c = hash2(ix, iz + 1, seed), d = hash2(ix + 1, iz + 1, seed);
   return (a * (1 - ux) + b * ux) * (1 - uz) + (c * (1 - ux) + d * ux) * uz;
 }
-function fbm(x, z, seed, oct = 4) {
+function fbm(x, z, seed, oct = 3) {
   let s = 0, a = 1, tot = 0, f = 1;
   for (let i = 0; i < oct; i++) {
     s += a * vnoise(x * f, z * f, seed + i * 17);
@@ -161,10 +412,12 @@ function fbm(x, z, seed, oct = 4) {
 }
 
 const X0 = -180, X1 = 180, Z0 = 60, Z1 = -620;
-const NX = isMobile ? 140 : 210;
-const NZ = isMobile ? 220 : 340;
+const NX = isMobile ? 90 : 190;
+const NZ = isMobile ? 140 : 300;
 const H_GRID = new Float32Array(NX * NZ);
 const AD_GRID = new Float32Array(NX * NZ);
+const octA = isMobile ? 3 : 4;
+const octB = isMobile ? 3 : 5;
 
 for (let j = 0; j < NZ; j++) {
   const z = Z0 + (j / (NZ - 1)) * (Z1 - Z0);
@@ -173,9 +426,9 @@ for (let j = 0; j < NZ; j++) {
     const x = X0 + (i / (NX - 1)) * (X1 - X0);
     const ad = Math.abs(x - rx);
     const rw = 8.5;
-    const n1 = fbm(x * 0.032, z * 0.015, 11, 4);
-    const n2 = fbm(x * 0.016, z * 0.008, 23, 5);
-    const n3 = fbm(x * 0.012, z * 0.012, 37, 4);
+    const n1 = fbm(x * 0.032, z * 0.015, 11, octA);
+    const n2 = fbm(x * 0.016, z * 0.008, 23, octB);
+    const n3 = fbm(x * 0.012, z * 0.012, 37, octA);
     const k = clamp(ad / rw, 0, 1);
     const bed = -6.5 * (1 - k * k) + 0.35 * k * k * k * k;
     const bank = 0.35 + 0.03 * Math.pow(Math.max(ad - rw, 0), 1.3) + 0.9 * (n1 - 0.5) * clamp((ad - rw) / 6, 0, 1);
@@ -237,17 +490,6 @@ function mul4(a, b) {
   return o;
 }
 
-function projectPoint(vp, p) {
-  const x = vp[0] * p[0] + vp[4] * p[1] + vp[8]  * p[2] + vp[12];
-  const y = vp[1] * p[0] + vp[5] * p[1] + vp[9]  * p[2] + vp[13];
-  const w = vp[3] * p[0] + vp[7] * p[1] + vp[11] * p[2] + vp[15];
-  if (w <= 0.01) return null;
-  return {
-    x: (x / w * 0.5 + 0.5) * petalCanvas.width,
-    y: (-y / w * 0.5 + 0.5) * petalCanvas.height
-  };
-}
-
 const KEYS = [
   [0.0,   34.0,  0.0,  96.0, 145.0, -64.0],
   [2.2,   -4.0,  0.5,  32.0, 110.0, -28.0],
@@ -294,8 +536,9 @@ function makeGLTex(canvasEl, repeat = false) {
 }
 
 const texLily = (() => {
-  const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+  const c = document.createElement('canvas'); c.width = 128; c.height = 128;
   const ctx = c.getContext('2d');
+  ctx.scale(0.5, 0.5);
   ctx.translate(128, 128);
   for (let i = 0; i < 6; i++) {
     ctx.save();
@@ -334,8 +577,9 @@ const texLily = (() => {
 })();
 
 const texHydrangea = (() => {
-  const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+  const c = document.createElement('canvas'); c.width = 128; c.height = 128;
   const ctx = c.getContext('2d');
+  ctx.scale(0.5, 0.5);
   const cx = 128, cy = 128;
   const bg = ctx.createRadialGradient(cx, cy, 10, cx, cy, 106);
   bg.addColorStop(0, 'rgba(51, 87, 209, 0.96)');
@@ -346,8 +590,8 @@ const texHydrangea = (() => {
   const pal = [[51,87,209], [112,168,250], [163,128,245], [235,158,214]];
   let hs = 991;
   const hr = () => { hs = (hs * 1664525 + 1013904223) >>> 0; return hs / 4294967296; };
-  for (let i = 0; i < 38; i++) {
-    const rad = Math.sqrt(i / 38) * 88;
+  for (let i = 0; i < 32; i++) {
+    const rad = Math.sqrt(i / 32) * 88;
     const ang = i * 2.39996;
     const fx = cx + Math.cos(ang) * rad, fy = cy + Math.sin(ang) * rad;
     const sz = 20 + hr() * 11;
@@ -609,7 +853,6 @@ void main(){
   frag = vec4(apply_fog(col * lit * 1.25, wp), 1.0);
 }`;
 
-// Grass + Underwater Seaweed Shader
 const GRASS_VS = `#version 300 es
 in vec3 in_base; in vec4 in_blade;
 uniform mat4 vp; uniform float time;
@@ -973,9 +1216,9 @@ const terVAO = (() => {
 })();
 
 const pineVAO = (() => {
-  const n = isMobile ? 600 : 1200;
+  const n = isMobile ? 320 : 1000;
   const arr = [];
-  const segs = 7;
+  const segs = isMobile ? 5 : 7;
   for (let t = 0; t < n; t++) {
     const z = rnd(Z1 + 50, Z0);
     const x = riverX(z) + rnd(26, 108) * (rand() < 0.5 ? -1 : 1);
@@ -1007,10 +1250,9 @@ const pineVAO = (() => {
   return { vao, count: arr.length / 9 };
 })();
 
-const sakuraCanopyCenters = [];
 const sakuraData = (() => {
   const trunks = [], blossoms = [];
-  const perTree = isMobile ? 320 : 650;
+  const perTree = isMobile ? 180 : 560;
   function limb(a, b, r0, r1) {
     let dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
     const dl = Math.hypot(dx, dy, dz) || 1; dx /= dl; dy /= dl; dz /= dl;
@@ -1019,7 +1261,7 @@ const sakuraData = (() => {
     if (sl < 1e-4) { sx = 1; sy = 0; sz = 0; sl = 1; }
     sx /= sl; sy /= sl; sz /= sl;
     const ux = dy * sz - dz * sy, uy = dz * sx - dx * sz, uz = dx * sy - dy * sx;
-    const segs = 6;
+    const segs = isMobile ? 5 : 6;
     for (let i = 0; i < segs; i++) {
       const t0 = (i / segs) * Math.PI * 2, t1 = ((i + 1) / segs) * Math.PI * 2;
       const c0 = Math.cos(t0), s0 = Math.sin(t0), c1 = Math.cos(t1), s1 = Math.sin(t1);
@@ -1088,7 +1330,7 @@ const koiObj = (() => {
   addTri([-0.10, -0.05, -0.15], [-0.36, -0.12, 0.12], [-0.08, -0.04, 0.10]);
   addTri([ 0.10, -0.05, -0.15], [ 0.08, -0.04, 0.10], [ 0.36, -0.12, 0.12]);
 
-  const nFish = isMobile ? 28 : 44;
+  const nFish = isMobile ? 22 : 44;
   const inst = new Float32Array(nFish * 7);
   for (let i = 0; i < nFish; i++) {
     inst.set([rnd(-4.8, 4.8), rnd(-3.8, -0.8), rnd(-145, -60), rnd(0.85, 1.55), rnd(2.2, 4.2), rand(), rand()], i * 7);
@@ -1128,10 +1370,9 @@ function bankPoint(lo, hi, z0, z1, pwr) {
   return [x, heightAt(x, z), z];
 }
 
-// Bank Grass + Underwater Riverbed Seaweed
 const grassObj = (() => {
-  const nGrass = isMobile ? 20000 : 52000;
-  const nWeed  = isMobile ? 5500  : 14000;
+  const nGrass = isMobile ? 8500 : 42000;
+  const nWeed  = isMobile ? 2400 : 12000;
   const arr = new Float32Array((nGrass + nWeed) * 7);
   for (let i = 0; i < nGrass; i++) {
     const [x, y, z] = bankPoint(8.5, 40.0, 40, -310, 1.5);
@@ -1154,7 +1395,7 @@ const grassObj = (() => {
 })();
 
 const lilyObj = (() => {
-  const n = isMobile ? 7000 : 16000;
+  const n = isMobile ? 3000 : 14000;
   const arr = new Float32Array(n * 7);
   for (let i = 0; i < n; i++) {
     const [x, y, z] = bankPoint(8.8, 32.0, 40, -310, 2.0);
@@ -1165,7 +1406,7 @@ const lilyObj = (() => {
 })();
 
 const hydrangeaObj = (() => {
-  const n = isMobile ? 6000 : 14000;
+  const n = isMobile ? 2600 : 12000;
   const arr = new Float32Array(n * 7);
   for (let i = 0; i < n; i++) {
     const [x, y, z] = bankPoint(9.0, 34.0, 40, -310, 1.85);
@@ -1176,7 +1417,7 @@ const hydrangeaObj = (() => {
 })();
 
 const padsObj = (() => {
-  const n = isMobile ? 1100 : 2200;
+  const n = isMobile ? 600 : 2000;
   const arr = new Float32Array(n * 7);
   for (let i = 0; i < n; i++) {
     const z = rnd(-310, 40), off = rnd(-7.4, 7.4);
@@ -1186,7 +1427,7 @@ const padsObj = (() => {
 })();
 
 const waterLilyObj = (() => {
-  const n = isMobile ? 380 : 700;
+  const n = isMobile ? 240 : 650;
   const arr = new Float32Array(n * 7);
   for (let i = 0; i < n; i++) {
     const z = rnd(-310, 40), off = rnd(-6.8, 6.8);
@@ -1196,7 +1437,7 @@ const waterLilyObj = (() => {
 })();
 
 const lanternObj = (() => {
-  const n = isMobile ? 200 : 360;
+  const n = isMobile ? 140 : 340;
   const arr = new Float32Array(n * 7);
   for (let i = 0; i < n; i++) {
     const [x, y, z] = bankPoint(3.0, 58.0, 20, -400, 1.2);
@@ -1206,7 +1447,7 @@ const lanternObj = (() => {
 })();
 
 const petalObj = (() => {
-  const n = isMobile ? 1200 : 2400;
+  const n = isMobile ? 650 : 2200;
   const arr = new Float32Array(n * 7);
   for (let i = 0; i < n; i++) {
     const [x, y, z] = bankPoint(0, 26, 30, -310, 1.0);
@@ -1216,7 +1457,7 @@ const petalObj = (() => {
 })();
 
 const bflyObj = (() => {
-  const n = isMobile ? 75 : 130;
+  const n = isMobile ? 48 : 120;
   const arr = new Float32Array(n * 2 * 7);
   for (let i = 0; i < n; i++) {
     const [x, y, z] = bankPoint(0, 7.5, -45, -200, 1.0);
@@ -1228,7 +1469,7 @@ const bflyObj = (() => {
 })();
 
 const fireflyObj = (() => {
-  const n = isMobile ? 1600 : 3400;
+  const n = isMobile ? 750 : 3000;
   const arr = new Float32Array(n * 10);
   for (let i = 0; i < n; i++) {
     const [x, y, z] = bankPoint(0, 44, 30, -340, 1.3);
@@ -1263,7 +1504,7 @@ const cloudVAO = (() => {
   return vao;
 })();
 
-const hasFloatRT = !!gl.getExtension('EXT_color_buffer_float');
+const hasFloatRT = !isMobile && !!gl.getExtension('EXT_color_buffer_float');
 let W = 0, H = 0, fboScene = null, texScene = null, rbScene = null;
 let fboRefl = null, texRefl = null, rbRefl = null;
 
@@ -1284,195 +1525,15 @@ function makeFBO(w, h) {
   return { fb, t, rb };
 }
 
-// --- HIGH-DENSITY COLORED MICRO-ASCII PORTRAIT FROM SAKURA PETALS ---
-const CHARS = " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
-const PORTRAIT_SOURCES = [
-  'portrait.jpg',
-  'portrait.jpeg',
-  'portrait.png',
-  'Screenshot 2026-12-31 041403.jpg',
-  'images/eyes.png'
-];
-let portraitImg = new Image();
-portraitImg.crossOrigin = 'anonymous';
-let srcIdx = 0;
-let portraitReady = false;
-let asciiCells = [];
-let bakedPortrait = null;
-
-function buildAsciiPortrait() {
-  if (!portraitReady) return;
-  const cw = petalCanvas.width, ch = petalCanvas.height;
-  const aspect = portraitImg.width / portraitImg.height;
-  const targetH = Math.min(ch * 0.72, cw * 0.88 / aspect);
-  const targetW = targetH * aspect;
-  const ox = (cw - targetW) * 0.5;
-  const oy = (ch - targetH) * 0.5 - ch * 0.02;
-
-  const cols = isMobile ? 160 : 280;
-  const rows = Math.max(50, Math.round(cols / aspect * 0.62));
-  const off = document.createElement('canvas');
-  off.width = cols; off.height = rows;
-  const octx = off.getContext('2d');
-  octx.drawImage(portraitImg, 0, 0, cols, rows);
-
-  let data;
-  try {
-    data = octx.getImageData(0, 0, cols, rows).data;
-  } catch (err) {
-    return;
-  }
-
-  const cellW = targetW / cols;
-  const cellH = targetH / rows;
-  asciiCells = [];
-
-  for (let y = 0; y < rows; y++) {
-    for (let x = 0; x < cols; x++) {
-      const nx = (x / (cols - 1)) * 2 - 1;
-      const ny = (y / (rows - 1)) * 2 - 1;
-      const mask = 1.0 - smooth(0.55, 1.15, Math.hypot(nx * 0.94, ny * 1.02));
-      if (mask <= 0.02) continue;
-
-      const idx = (y * cols + x) * 4;
-      const r = data[idx], g = data[idx + 1], b = data[idx + 2];
-      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-      const ci = Math.min(CHARS.length - 1, Math.max(1, Math.floor(lum * CHARS.length)));
-      const glyph = CHARS[ci];
-
-      const treePt = sakuraCanopyCenters[(y * cols + x) % sakuraCanopyCenters.length];
-      const ang = rand() * Math.PI * 2;
-      const dist = Math.max(cw, ch) * rnd(0.55, 1.0);
-      const tx = ox + (x + 0.5) * cellW;
-      const ty = oy + (y + 0.5) * cellH;
-
-      asciiCells.push({
-        glyph, r, g, b, mask, tx, ty,
-        treePt,
-        fx: cw * 0.5 + Math.cos(ang) * dist,
-        fy: ch * 0.5 + Math.sin(ang) * dist,
-        rot0: rnd(0, Math.PI * 2),
-        delay: rnd(0, 0.32),
-        swirl: rnd(-1.4, 1.4),
-        fontPx: Math.max(2.6, Math.min(11, cellH * 1.25))
-      });
-    }
-  }
-  bakedPortrait = null;
-}
-
-function bakePortraitCanvas() {
-  const cw = petalCanvas.width, ch = petalCanvas.height;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const bcv = document.createElement('canvas');
-  bcv.width = Math.round(cw * dpr);
-  bcv.height = Math.round(ch * dpr);
-  const bctx = bcv.getContext('2d');
-  bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  bctx.textAlign = 'center';
-  bctx.textBaseline = 'middle';
-
-  for (let i = 0; i < asciiCells.length; i++) {
-    const c = asciiCells[i];
-    const rr = Math.min(255, Math.round(c.r * 1.05 + 14));
-    const gg = Math.min(255, Math.round(c.g * 0.98 + 6));
-    const bb = Math.min(255, Math.round(c.b * 1.02 + 12));
-    bctx.font = `700 ${c.fontPx.toFixed(2)}px "Courier New", Consolas, monospace`;
-    bctx.fillStyle = `rgba(${rr},${gg},${bb},${c.mask})`;
-    bctx.fillText(c.glyph, c.tx, c.ty);
-  }
-  bakedPortrait = bcv;
-}
-
-function tryLoadPortrait() {
-  if (srcIdx >= PORTRAIT_SOURCES.length) return;
-  portraitImg = new Image();
-  portraitImg.crossOrigin = 'anonymous';
-  portraitImg.onload = () => {
-    portraitReady = true;
-    buildAsciiPortrait();
-  };
-  portraitImg.onerror = () => {
-    srcIdx++;
-    tryLoadPortrait();
-  };
-  portraitImg.src = PORTRAIT_SOURCES[srcIdx];
-}
-tryLoadPortrait();
-
-function drawSakuraPortrait(t, vp) {
-  const cw = petalCanvas.width, ch = petalCanvas.height;
-  pctx.clearRect(0, 0, cw, ch);
-  if (!portraitReady || t < 12.6 || asciiCells.length === 0) return;
-
-  const progress = clamp((t - 12.6) / 4.2, 0, 1);
-  const settle = smooth(15.6, 18.4, t);
-  if (settle > 0.35) capEl.classList.add('show');
-
-  // Soft dusk-rose backdrop behind the micro-ASCII portrait
-  const halo = pctx.createRadialGradient(cw * 0.5, ch * 0.5, 16, cw * 0.5, ch * 0.5, Math.min(cw, ch) * 0.48);
-  halo.addColorStop(0, `rgba(18, 9, 20, ${0.78 * settle})`);
-  halo.addColorStop(0.65, `rgba(42, 16, 32, ${0.44 * settle})`);
-  halo.addColorStop(1, 'rgba(18, 8, 22, 0)');
-  pctx.fillStyle = halo;
-  pctx.fillRect(0, 0, cw, ch);
-
-  if (t > 18.8) {
-    if (!bakedPortrait) bakePortraitCanvas();
-    pctx.save();
-    pctx.globalAlpha = 0.94 + 0.06 * Math.sin(t * 1.6);
-    pctx.drawImage(bakedPortrait, 0, 0, cw, ch);
-    pctx.restore();
-    return;
-  }
-
-  pctx.textAlign = 'center';
-  pctx.textBaseline = 'middle';
-  const step = isMobile ? 2 : 1;
-
-  for (let i = 0; i < asciiCells.length; i += step) {
-    const c = asciiCells[i];
-    const lp = clamp((progress - c.delay * 0.45) / (1 - c.delay * 0.45), 0, 1);
-    if (lp <= 0) continue;
-    const e = 1 - Math.pow(1 - lp, 3);
-
-    // Spawn origin originates from the sakura tree canopy in screen space
-    const proj = projectPoint(vp, c.treePt);
-    const sx = proj ? proj.x : c.fx;
-    const sy = proj ? proj.y : c.fy;
-
-    const sw = (1 - e) * 95 * c.swirl;
-    const px = sx + (c.tx - sx) * e + Math.sin(lp * 3.5 + c.rot0) * sw;
-    const py = sy + (c.ty - sy) * e + Math.cos(lp * 3.5 + c.rot0) * sw;
-
-    const cmix = smooth(0.32, 0.95, e);
-    const rr = Math.min(255, Math.round(255 * (1 - cmix) + (c.r * 1.05 + 14) * cmix));
-    const gg = Math.min(255, Math.round(182 * (1 - cmix) + (c.g * 0.98 + 6)  * cmix));
-    const bb = Math.min(255, Math.round(208 * (1 - cmix) + (c.b * 1.02 + 12) * cmix));
-    const alpha = Math.min(1, lp * 2.2) * c.mask;
-
-    if (e < 0.58) {
-      // Visible sakura petal flying out from the tree canopy
-      pctx.save();
-      pctx.translate(px, py);
-      pctx.rotate(c.rot0 * (1 - e) + t * 1.8);
-      pctx.fillStyle = `rgba(${rr},${gg},${bb},${alpha * 0.9})`;
-      pctx.beginPath();
-      pctx.ellipse(0, 0, c.fontPx * 1.15, c.fontPx * 0.62, 0, 0, Math.PI * 2);
-      pctx.fill();
-      pctx.restore();
-    } else {
-      // Colored micro-ASCII character assembling the portrait
-      pctx.font = `700 ${c.fontPx.toFixed(2)}px "Courier New", Consolas, monospace`;
-      pctx.fillStyle = `rgba(${rr},${gg},${bb},${alpha})`;
-      pctx.fillText(c.glyph, px, py);
-    }
-  }
-}
-
 function resize() {
-  const dpr = Math.min(window.devicePixelRatio || 1, isMobile ? 1.35 : 1.75);
-  W = Math.round(innerWidth * dpr); H = Math.round(innerHeight * dpr);
+  const dpr = isMobile ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.5);
+  W = Math.round(innerWidth * dpr);
+  H = Math.round(innerHeight * dpr);
+  if (isMobile && W * H > 340000) {
+    const k = Math.sqrt(340000 / (W * H));
+    W = Math.round(W * k);
+    H = Math.round(H * k);
+  }
   canvas.width = W; canvas.height = H;
   petalCanvas.width = innerWidth; petalCanvas.height = innerHeight;
   if (fboScene) { gl.deleteFramebuffer(fboScene); gl.deleteTexture(texScene); gl.deleteRenderbuffer(rbScene); }
@@ -1543,7 +1604,6 @@ function drawWorld(vp, view, cam, t, dusk, reflection, isUW) {
     gl.bindVertexArray(koiObj.vao);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, koiObj.vertCount, koiObj.instCount);
 
-    // Bank grass + underwater seaweed (rendered both above and below water)
     gl.useProgram(pGrass.p);
     gl.bindVertexArray(grassObj.vao);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 3, grassObj.count);
@@ -1641,7 +1701,8 @@ let startTime = performance.now();
 let nextShown = false;
 
 function render(now) {
-  requestAnimationFrame(render);
+  if (!gl) return;
+  rafId = requestAnimationFrame(render);
   const elapsed = (now - startTime) / 1000;
   const t = Math.min(elapsed, DURATION);
   const dusk = 0.14 * smooth(0, DURATION, t);
@@ -1693,18 +1754,7 @@ function render(now) {
 
   drawSakuraPortrait(t, vp);
 }
-requestAnimationFrame(render);
-
-nextBtn.addEventListener('click', () => {
-  document.body.classList.add('leaving');
-  setTimeout(() => {
-    if (window.parent && window.parent !== window) {
-      window.parent.postMessage({ type: 'goNext' }, '*');
-    } else {
-      window.location.href = 'page6.html';
-    }
-  }, 820);
-});
+rafId = requestAnimationFrame(render);
 })();
 </script>
 </body>
