@@ -180,10 +180,11 @@ uniform float uTime, uPhase, uWalk, uExposure, uFov;
 uniform float uAct, uRays, uFold, uPink, uRed, uPulse;
 uniform vec3  uAmp, uBase, uAur;
 uniform vec2  uLook;
-uniform vec4  uMeteor1, uMeteor2, uMeteor3;      // az0, el0, progress 0..1, brightness
+uniform vec4  uMeteor1, uMeteor2, uMeteor3;
 uniform vec2  uMeteorDir1, uMeteorDir2, uMeteorDir3;
 uniform vec3  uBody, uTop, uHem;
 uniform float uTopMix;
+uniform int   uSteps;
 
 #define PI 3.14159265
 const float RE = 6371.0;
@@ -204,8 +205,8 @@ float fbm1(float x){ return .5*n1(x) + .3*n1(x*2.13+7.3) + .2*n1(x*4.37+1.7); }
 float fbm2(vec2 p){
   float s = 0., a = .5;
   mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
-  for(int i=0;i<5;i++){ s += a*n2(p); p = m*p + 3.1; a *= .5; }
-  return s/.97;
+  for(int i=0;i<4;i++){ s += a*n2(p); p = m*p + 3.1; a *= .5; }
+  return s/.9375;
 }
 float ridge1(float x){
   float s = 0., a = .52, f = 1.;
@@ -259,19 +260,19 @@ vec3 curtain(vec2 xz, float h, float k, float amp, float base, float footW){
   return c*(amp*seg*pul);
 }
 
-vec3 aurora(vec3 rd, float jit){
+vec3 aurora(vec3 rd, float jit, int steps){
   float a  = (1. - rd.y*rd.y)/(2.*RE);
   float b  = rd.y;
   float tA = 2.*88. /(b + sqrt(b*b + 4.*a*88.));
   float tB = 2.*340./(b + sqrt(b*b + 4.*a*340.));
   tB = min(tB, 3200.);
   if(tB <= tA) return vec3(0);
-  const int N = 48;
-  float dt = (tB - tA)/float(N);
+  float dt = (tB - tA)/float(steps);
   float footW = .55*dt*length(rd.xz);
   vec3 acc = vec3(0);
   float t = tA + dt*jit;
-  for(int i=0;i<N;i++){
+  for(int i=0;i<40;i++){
+    if(i >= steps) break;
     vec3 p = rd*t;
     float h = p.y + a*t*t;
     vec3 e = vec3(0);
@@ -336,24 +337,28 @@ vec3 oneMeteor(vec3 rd, float pixA, vec4 M, vec2 dir, vec3 tint){
   return (tint*core + vec3(1.0, 0.98, 0.95)*headGlow)*fade*M.w*3.2;
 }
 
-vec3 skyCol(vec3 rd, float pixA, float jit){
+vec3 skyCol(vec3 rd, float pixA, float jit, bool isRefl){
   float y = max(rd.y, 0.);
   float X = 1./(y + .035);
   vec3 c = skyBase(rd);
-  vec3 st = starLayer(rd, 85., .036, 1.15, pixA)
-          + starLayer(rd, 195., .014, .48, pixA)
-          + starLayer(rd, 420., .012, .24, pixA);
-  c += st*exp(-.11*X);
-  c += milkyWay(rd)*exp(-.09*X);
-  c += aurora(rd, jit)*exp(-.082*X);
-  c += oneMeteor(rd, pixA, uMeteor1, uMeteorDir1, vec3(.80, .96, 1.0));
-  c += oneMeteor(rd, pixA, uMeteor2, uMeteorDir2, vec3(1.0, .92, .76));
-  c += oneMeteor(rd, pixA, uMeteor3, uMeteorDir3, vec3(.76, 1.0, .90));
+  if(!isRefl){
+    vec3 st = starLayer(rd, 85., .036, 1.15, pixA)
+            + starLayer(rd, 195., .014, .48, pixA)
+            + starLayer(rd, 420., .012, .24, pixA);
+    c += st*exp(-.11*X);
+    c += milkyWay(rd)*exp(-.09*X);
+    c += aurora(rd, jit, uSteps)*exp(-.082*X);
+    c += oneMeteor(rd, pixA, uMeteor1, uMeteorDir1, vec3(.80, .96, 1.0));
+    c += oneMeteor(rd, pixA, uMeteor2, uMeteorDir2, vec3(1.0, .92, .76));
+    c += oneMeteor(rd, pixA, uMeteor3, uMeteorDir3, vec3(.76, 1.0, .90));
+  } else {
+    int reflSteps = max(8, uSteps / 2);
+    c += aurora(rd, jit, reflSteps)*exp(-.082*X);
+  }
   return c;
 }
 
 // ---------- snowy alpine valley mountains + spruce treeline ----------
-// Distant towering jagged peaks framing the valley
 float farMountainH(float az){
   float valley = smoothstep(0.05, 0.85, abs(az));
   float jagged = ridge1(az * 2.6 + 4.2);
@@ -361,7 +366,6 @@ float farMountainH(float az){
   return 0.022 + (0.048 + 0.165 * valley) * (0.45 + 0.95 * jagged + detail);
 }
 
-// Closer valley walls flanking left & right
 float nearMountainH(float az){
   float side = smoothstep(0.24, 0.95, abs(az));
   float r = ridge1(az * 3.8 + 21.4);
@@ -370,30 +374,25 @@ float nearMountainH(float az){
 
 vec3 shadeMountain(float az, float el, float mh, vec3 rd, float isNear){
   float depth = clamp((mh - el) / max(mh, 1e-4), 0.0, 1.0);
-  // Slope estimate via finite difference for crisp snow/rock lighting
   float eps = 0.004;
   float hL = isNear > 0.5 ? nearMountainH(az - eps) : farMountainH(az - eps);
   float hR = isNear > 0.5 ? nearMountainH(az + eps) : farMountainH(az + eps);
   float slope = clamp((hR - hL) * 18.0, -1.0, 1.0);
 
-  // Craggy granite rock vs wind-packed snowfields
   float crag = fbm2(vec2(az * (isNear > 0.5 ? 52.0 : 38.0), el * 145.0));
   float micro = n2(vec2(az * 240.0, el * 420.0));
   float snowLine = smoothstep(0.58, 0.18, depth) + 0.28 * (crag - 0.5) + 0.12 * micro;
   float isSnow = smoothstep(0.30, 0.56, snowLine);
 
   vec3 amb = SKYAMB + uAur * (isNear > 0.5 ? 0.52 : 0.42);
-  // Snow catches aurora glow and pale moon/star light on facing ridges
   float faceLit = 0.65 + 0.45 * slope;
   vec3 snowCol = amb * (0.95 + 0.55 * (1.0 - depth)) * faceLit + vec3(0.018, 0.028, 0.045) * (1.0 - depth);
-  // Crisp sunlit/auroral ridge rim near peak
   float rim = exp(-depth * 14.0) * 0.45;
   snowCol += (vec3(0.035, 0.055, 0.075) + uAur * 0.45) * rim;
 
   vec3 rockCol = vec3(0.003, 0.005, 0.009) + amb * (0.14 + 0.12 * micro);
   vec3 c = mix(rockCol, snowCol, isSnow);
 
-  // Atmospheric valley mist (stronger on distant peaks)
   float haze = isNear > 0.5 ? 0.22 : 0.44;
   return mix(c, skyBase(rd) * 1.12, haze * (0.45 + 0.55 * depth));
 }
@@ -423,7 +422,7 @@ float treeCov(float az, float el, float pixA, out float snowy){
   return cov;
 }
 
-vec3 sceneAbove(vec3 rd, float pixA, float jit){
+vec3 sceneAbove(vec3 rd, float pixA, float jit, bool isRefl){
   float el = asin(clamp(rd.y, -1., 1.));
   float az = atan(rd.x, rd.z);
   float snowy;
@@ -436,7 +435,7 @@ vec3 sceneAbove(vec3 rd, float pixA, float jit){
     float covFar = smoothstep(-pixA, pixA, mhFar - el);
     float covNear = smoothstep(-pixA, pixA, mhNear - el);
 
-    vec3 sky = (covFar < .999 && covNear < .999) ? skyCol(rd, pixA, jit) : vec3(0);
+    vec3 sky = (covFar < .999 && covNear < .999) ? skyCol(rd, pixA, jit, isRefl) : vec3(0);
     if(covFar > 0.0)  sky = mix(sky, shadeMountain(az, el, mhFar, rd, 0.0), covFar);
     if(covNear > 0.0) sky = mix(sky, shadeMountain(az, el, mhNear, rd, 1.0), covNear);
     col = sky;
@@ -472,7 +471,7 @@ vec3 ground(vec3 ro, vec3 rd, float pixA, float jit){
   r.y = max(r.y, .0015);
   float cs = clamp(dot(-rd, N), 0., 1.);
   float F = .32 + .68*pow(1. - cs, 5.);
-  vec3 refl = sceneAbove(normalize(r), pixA*1.2, jit);
+  vec3 refl = sceneAbove(normalize(r), pixA*1.2, jit, true);
 
   vec3 ice = vec3(.0008, .0018, .0035) + amb*.035 + refl*F*.94;
   float bub = step(.985, h21(floor(p*18.)))*(1. - far)*(1. - smoothstep(4., 14., D));
@@ -531,7 +530,7 @@ void main(){
   vec3 col;
 
   if(rd.y > 0.){
-    col = sceneAbove(rd, pixA, jit);
+    col = sceneAbove(rd, pixA, jit, false);
   } else {
     vec3 shore = vec3(.0016, .0026, .0038) + (SKYAMB + uAur*.40)*.14;
     float el = asin(rd.y);
@@ -540,7 +539,6 @@ void main(){
     col = mix(col, shore, sc);
   }
 
-  // Soft snow glints lit by the aurora
   col += (vec3(0.55, 0.68, 0.85) + uAur * 1.4) * snowFlakes(uv, uTime) * 0.25;
 
   col *= uExposure;
@@ -561,9 +559,131 @@ void main(){
   const hint = document.getElementById('hint');
   const nextBtn = document.getElementById('nextBtn');
 
-  const gl = cv.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
+  let opened = false;
+  let openTime = 0;
+  let nextShown = false;
+  let rafId = 0;
+  let gl = null;
+
+  function revealNextIfReady(now) {
+    if (opened && !nextShown) {
+      const sinceOpen = (now - openTime) / 1000;
+      if (sinceOpen >= 28 || location.search.includes('unlock=1')) {
+        nextShown = true;
+        nextBtn.classList.add('show');
+      }
+    }
+  }
+
+  // Lightweight 2D aurora fallback if WebGL2 is unavailable
+  function start2DFallback() {
+    const ctx = cv.getContext('2d');
+    if (!ctx) return;
+    let w = 0, h = 0;
+    const stars = Array.from({ length: 90 }, () => ({
+      x: Math.random(), y: Math.random() * 0.68, r: 0.6 + Math.random() * 1.4, p: Math.random() * 6.28
+    }));
+    function resize2D() {
+      w = cv.width = innerWidth;
+      h = cv.height = innerHeight;
+    }
+    addEventListener('resize', resize2D);
+    resize2D();
+
+    function draw2D(now) {
+      rafId = requestAnimationFrame(draw2D);
+      revealNextIfReady(now);
+      const t = now * 0.001;
+      const g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, '#020612');
+      g.addColorStop(0.55, '#071828');
+      g.addColorStop(1, '#02050c');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+
+      for (const s of stars) {
+        const a = 0.25 + 0.55 * (0.5 + 0.5 * Math.sin(t * 2 + s.p));
+        ctx.fillStyle = `rgba(225,245,255,${a})`;
+        ctx.beginPath();
+        ctx.arc(s.x * w, s.y * h, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      for (let i = 0; i < 3; i++) {
+        const grad = ctx.createLinearGradient(0, h * 0.12, 0, h * 0.65);
+        grad.addColorStop(0, i === 1 ? 'rgba(180,60,255,0)' : 'rgba(20,255,170,0)');
+        grad.addColorStop(0.45, i === 1 ? 'rgba(210,70,220,0.28)' : 'rgba(35,245,175,0.34)');
+        grad.addColorStop(1, 'rgba(10,160,130,0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(0, h * 0.65);
+        for (let x = 0; x <= w; x += 28) {
+          const y = h * (0.24 + i * 0.07) + Math.sin(x * 0.007 + t * (0.5 + i * 0.25) + i * 2) * 38;
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(w, h * 0.65);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    rafId = requestAnimationFrame(draw2D);
+  }
+
+  yesBtn.addEventListener('click', () => {
+    if (opened) return;
+    opened = true;
+    openTime = performance.now();
+    tPitch = 0.14;
+    intro.classList.add('hide');
+    setTimeout(() => hint.classList.add('show'), 1400);
+    setTimeout(() => hint.classList.remove('show'), 6500);
+  });
+
+  function cleanupGL() {
+    if (rafId) cancelAnimationFrame(rafId);
+    if (gl) {
+      try {
+        const ext = gl.getExtension('WEBGL_lose_context');
+        if (ext) ext.loseContext();
+      } catch (_) {}
+      gl = null;
+    }
+  }
+
+  addEventListener('pagehide', cleanupGL);
+
+  nextBtn.addEventListener('click', () => {
+    document.body.classList.add('leaving');
+    setTimeout(() => {
+      cleanupGL();
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'goNext' }, '*');
+      } else {
+        window.location.href = 'page5.html';
+      }
+    }, 820);
+  });
+
+  let yaw = 0, pitch = -0.04;
+  let tYaw = 0, tPitch = -0.04;
+
+  try {
+    gl = cv.getContext('webgl2', {
+      antialias: false,
+      alpha: false,
+      depth: false,
+      stencil: false,
+      powerPreference: 'default'
+    });
+  } catch (_) {
+    gl = null;
+  }
+
   if (!gl) {
-    document.body.innerHTML = '<p style="color:#dbeeff;text-align:center;margin-top:45vh;font-family:sans-serif">WebGL2 is required for the Northern Lights.</p>';
+    start2DFallback();
     return;
   }
 
@@ -579,23 +699,30 @@ void main(){
     return s;
   }
 
-  const prog = gl.createProgram();
-  gl.attachShader(prog, sh(gl.VERTEX_SHADER, vsSrc));
-  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fsSrc));
-  gl.linkProgram(prog);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
-  gl.useProgram(prog);
-  gl.bindVertexArray(gl.createVertexArray());
+  let prog;
+  try {
+    prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+    gl.useProgram(prog);
+    gl.bindVertexArray(gl.createVertexArray());
+  } catch (err) {
+    console.warn('WebGL2 shader fallback:', err);
+    cleanupGL();
+    start2DFallback();
+    return;
+  }
 
   const U = {};
   for (const n of [
     'uRes','uTime','uPhase','uWalk','uExposure','uFov','uAct','uRays','uFold','uPink','uRed',
-    'uPulse','uAmp','uBase','uAur','uLook',
+    'uPulse','uAmp','uBase','uAur','uLook','uSteps',
     'uMeteor1','uMeteorDir1','uMeteor2','uMeteorDir2','uMeteor3','uMeteorDir3',
     'uBody','uTop','uHem','uTopMix'
   ]) U[n] = gl.getUniformLocation(prog, n);
 
-  // 60-second aurora substorm timeline
   const CYCLE = 60;
   const TEAL = [.10, 1, .60], CYAN = [.08, 1, .80];
   const K = [
@@ -621,7 +748,6 @@ void main(){
     return o;
   }
 
-  // 3 Independent Shooting Star Slots (frequent & cinematic)
   const meteors = [
     { active: null, wait: 1.4 },
     { active: null, wait: 3.6 },
@@ -655,15 +781,24 @@ void main(){
     }
   }
 
-  // Responsive full-screen sizing with adaptive GPU scale for smooth 60fps
+  // Mobile-safe adaptive sizing to prevent GPU watchdog crash
   const isMobile = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
-  let scale = isMobile ? 0.68 : 0.85;
+  const STEPS = isMobile ? 18 : 32;
+  let scale = isMobile ? 0.55 : 0.82;
+  const maxScale = isMobile ? 0.68 : 0.95;
+  const minScale = isMobile ? 0.38 : 0.48;
   let ema = 16, lastAdjust = 0;
 
   function sizeGL() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
-    const w = Math.max(320, Math.round(innerWidth * dpr * scale));
-    const h = Math.max(320, Math.round(innerHeight * dpr * scale));
+    const dpr = isMobile ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.5);
+    let w = Math.max(240, Math.round(innerWidth * dpr * scale));
+    let h = Math.max(240, Math.round(innerHeight * dpr * scale));
+    // Cap total pixels on mobile so shader never times out
+    if (isMobile && w * h > 220000) {
+      const k = Math.sqrt(220000 / (w * h));
+      w = Math.round(w * k);
+      h = Math.round(h * k);
+    }
     if (cv.width !== w || cv.height !== h) {
       cv.width = w;
       cv.height = h;
@@ -672,15 +807,7 @@ void main(){
   addEventListener('resize', sizeGL);
   sizeGL();
 
-  // Camera state: starts tilted slightly down, then pans smoothly up on YESSSS !!
-  let opened = false;
-  let openTime = 0;
-  let nextShown = false;
-
-  let yaw = 0, pitch = -0.04;
-  let tYaw = 0, tPitch = -0.04;
   let drag = false, px = 0, py = 0;
-
   cv.addEventListener('pointerdown', e => {
     if (!opened) return;
     drag = true; px = e.clientX; py = e.clientY;
@@ -693,39 +820,24 @@ void main(){
     px = e.clientX; py = e.clientY;
   });
 
-  yesBtn.addEventListener('click', () => {
-    if (opened) return;
-    opened = true;
-    openTime = performance.now();
-    tPitch = 0.14; // Tilt up to reveal the snowy valley & dancing aurora
-    intro.classList.add('hide');
-    setTimeout(() => hint.classList.add('show'), 1400);
-    setTimeout(() => hint.classList.remove('show'), 6500);
-  });
-
-  let cycleT = 11.5; // Start right as the aurora begins surging with crimson/teal curtains
+  let cycleT = 11.5;
   let phase = 0, walk = 0, time = 0;
   let prev = performance.now();
 
   function frame(now) {
-    requestAnimationFrame(frame);
+    if (!gl) return;
+    rafId = requestAnimationFrame(frame);
     const dt = Math.max(0, Math.min(0.1, (now - prev) / 1000));
     prev = now;
 
     ema = ema * 0.93 + dt * 1000 * 0.07;
     if (now - lastAdjust > 1200) {
       lastAdjust = now;
-      if (ema > 26 && scale > 0.45) { scale = Math.max(0.45, scale * 0.88); sizeGL(); }
-      else if (ema < 15 && scale < 1.0) { scale = Math.min(1.0, scale * 1.08); sizeGL(); }
+      if (ema > 28 && scale > minScale) { scale = Math.max(minScale, scale * 0.86); sizeGL(); }
+      else if (ema < 16 && scale < maxScale) { scale = Math.min(maxScale, scale * 1.06); sizeGL(); }
     }
 
-    if (opened && !nextShown) {
-      const sinceOpen = (now - openTime) / 1000;
-      if (sinceOpen >= 28 || location.search.includes('unlock=1')) {
-        nextShown = true;
-        nextBtn.classList.add('show');
-      }
-    }
+    revealNextIfReady(now);
 
     time += dt;
     cycleT = (cycleT + dt) % CYCLE;
@@ -735,7 +847,6 @@ void main(){
 
     updateMeteors(dt);
 
-    // Smooth camera interpolation + gentle breathing sway
     yaw += (tYaw - yaw) * Math.min(1, dt * 3.5);
     pitch += (tPitch - pitch) * Math.min(1, dt * 2.2);
     const curYaw = yaw + Math.sin(time * 0.14) * 0.04;
@@ -768,6 +879,7 @@ void main(){
     gl.uniform3fv(U.uTop, s.top);
     gl.uniform3fv(U.uHem, s.hem);
     gl.uniform1f(U.uTopMix, s.topMix);
+    gl.uniform1i(U.uSteps, STEPS);
 
     const mUniforms = [
       [U.uMeteor1, U.uMeteorDir1],
@@ -786,18 +898,7 @@ void main(){
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
-  requestAnimationFrame(frame);
-
-  nextBtn.addEventListener('click', () => {
-    document.body.classList.add('leaving');
-    setTimeout(() => {
-      if (window.parent && window.parent !== window) {
-        window.parent.postMessage({ type: 'goNext' }, '*');
-      } else {
-        window.location.href = 'page5.html';
-      }
-    }, 820);
-  });
+  rafId = requestAnimationFrame(frame);
 })();
 </script>
 </body>
