@@ -1,0 +1,828 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>The Spinning World</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    height: 100dvh;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 44%, #141024 0%, #090714 54%, #030208 100%);
+    font-family: Georgia, "Times New Roman", serif;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: opacity 0.85s ease;
+  }
+
+  body.leaving { opacity: 0; }
+
+  canvas#gl {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    touch-action: none;
+    cursor: grab;
+  }
+  canvas#gl:active { cursor: grabbing; }
+
+  .hint {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+    text-align: center;
+    pointer-events: none;
+    font-family: system-ui, -apple-system, sans-serif;
+    font-size: 11px;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: rgba(235, 220, 210, 0.36);
+    opacity: 0;
+    animation: fadeHint 2.2s ease 1.2s forwards;
+  }
+
+  @keyframes fadeHint {
+    to { opacity: 1; }
+  }
+
+  #nextBtn {
+    position: fixed;
+    right: 20px;
+    bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+    z-index: 50;
+    opacity: 0;
+    transform: translateY(14px);
+    pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 24px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 224, 196, 0.45);
+    background: rgba(18, 12, 18, 0.78);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    color: #fff6ee;
+    font-family: system-ui, -apple-system, sans-serif;
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    cursor: pointer;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.65), 0 0 22px rgba(255, 175, 105, 0.25);
+    transition: opacity 0.9s ease, transform 0.9s ease, background 0.25s, border-color 0.25s;
+  }
+
+  #nextBtn.show {
+    opacity: 1;
+    transform: translateY(0);
+    pointer-events: auto;
+  }
+  #nextBtn:hover {
+    background: rgba(255, 175, 105, 0.26);
+    border-color: rgba(255, 235, 210, 0.85);
+  }
+  #nextBtn:active { transform: scale(0.96); }
+</style>
+</head>
+<body>
+
+<canvas id="gl"></canvas>
+<div class="hint">drag to turn</div>
+<button id="nextBtn" type="button">Next →</button>
+
+<script>
+const TAU = Math.PI * 2;
+const cv = document.getElementById('gl');
+const nextBtn = document.getElementById('nextBtn');
+const gl = cv.getContext('webgl', { antialias: true, alpha: true, premultipliedAlpha: false });
+if (!gl) {
+  document.body.innerHTML = '<p style="color:#fff;text-align:center;margin-top:45vh;font-family:sans-serif">WebGL is required for this scene.</p>';
+  throw new Error('No WebGL');
+}
+
+const isMobile = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
+const DENS = isMobile ? 1.05 : 1.75;
+
+const LOOP = 48.0;
+const LAP = 20.0;
+const SLABS = 44;
+const RIM = 2.05;
+const WALL_H = 0.68;
+
+let _s = 20270101;
+function rand() { _s = (_s * 1664525 + 1013904223) >>> 0; return _s / 4294967296; }
+const rnd = (a, b) => a + rand() * (b - a);
+const clamp = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x;
+const ease = (a, b, x) => { const k = clamp((x - a) / (b - a)); return k * k * (3 - 2 * k); };
+const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const norm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+
+const LIGHT = norm([0.55, 0.78, 0.45]);
+
+// Vertex layout (13 floats = 52 bytes):
+// aPos (3), aCol (3), aCol2 (3), aMeta (4: group, param1, seed, size)
+const PTS = [];
+const CONN = [];
+const ADD = [];
+const discSamples = [];
+
+function put(arr, p, c1, c2, grp, p1, seed, sz) {
+  arr.push(p[0], p[1], p[2], c1[0], c1[1], c1[2], c2[0], c2[1], c2[2], grp, p1, seed, sz);
+}
+
+function getHillY(x, z) {
+  const r = Math.hypot(x, z) / RIM;
+  let h = 0.30 * Math.exp(-Math.pow(r / 0.46, 2.2));
+  h += 0.025 * Math.sin(x * 3.1 + 1.0) * Math.sin(z * 2.8 + 2.0);
+  const creekX = 0.94 - 0.18 * Math.sin(z * 1.7 + 0.8);
+  const dCreek = Math.abs(x - creekX);
+  if (dCreek < 0.19) h -= (1.0 - dCreek / 0.19) * 0.085;
+  return Math.max(0.01, h) * (1.0 - ease(0.86, 1.0, r));
+}
+
+function shade(n, base, minL = 0.40) {
+  const d = Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
+  const s = (minL + (1.0 - minL) * d) * rnd(0.88, 1.14);
+  return [Math.min(1, base[0] * s), Math.min(1, base[1] * s), Math.min(1, base[2] * s)];
+}
+
+// =========================================================================
+// BUILD HIGH-DENSITY POINT-CLOUD SCENE
+// =========================================================================
+function buildScene() {
+  // --- GROUP 0: STATIC DESK, BOOKSHELF, NIXIE TUBES, ORB LAMP, TONEARM ---
+  const deskN = Math.round(6200 * DENS);
+  for (let i = 0; i < deskN; i++) {
+    const x = rnd(-4.6, 4.6), z = rnd(-3.4, 2.8);
+    if (Math.hypot(x, z) < 2.28) continue;
+    const grain = 0.78 + 0.22 * Math.sin(z * 22.0 + Math.sin(x * 2.4) * 3.0);
+    const fade = 1.0 - ease(2.4, 4.7, Math.hypot(x * 0.75, z));
+    const col = [0.22 * grain * fade, 0.15 * grain * fade, 0.11 * grain * fade];
+    put(PTS, [x, -0.14, z], col, col, 0, 0, rand(), rnd(0.75, 1.2));
+  }
+
+  const shelfN = Math.round(2200 * DENS);
+  for (let i = 0; i < shelfN; i++) {
+    const x = rnd(-4.2, 4.2);
+    if (Math.abs(x + 0.35) < 0.95) continue;
+    const h = 0.9 + ((Math.abs(Math.floor(x * 4.5)) * 37) % 10) * 0.12;
+    const y = rnd(-0.1, h);
+    const col = [0.15, 0.13, 0.20];
+    put(PTS, [x, y, -3.2 + rnd(-0.1, 0.1)], col, col, 0, 0, rand(), rnd(0.7, 1.1));
+  }
+
+  // Three Warm Vintage Nixie Tubes
+  for (let ti = -1; ti <= 1; ti++) {
+    const cx = -0.35 + ti * 0.38, cz = -2.65;
+    for (let i = 0; i < Math.round(180 * DENS); i++) {
+      const a = rnd(0, TAU), r = 0.12 * Math.sqrt(rand()), y = rnd(-0.12, 0.05);
+      put(PTS, [cx + Math.cos(a) * r, y, cz + Math.sin(a) * r], [0.26, 0.19, 0.15], [0.26, 0.19, 0.15], 0, 0, rand(), 0.95);
+    }
+    for (let i = 0; i < Math.round(420 * DENS); i++) {
+      const a = rnd(0, TAU), isCore = rand() < 0.48;
+      const r = isCore ? rnd(0.01, 0.055) : 0.105;
+      const y = rnd(0.06, 0.48);
+      const c = isCore ? [1.0, 0.88, 0.48] : [1.0, 0.54, 0.16];
+      put(ADD, [cx + Math.cos(a) * r, y, cz + Math.sin(a) * r], c, c, 0, 0, rand(), isCore ? 1.6 : 1.1);
+    }
+  }
+
+  // Frosted Glass Orb Lamp (Dense Surface + Soft Volumetric Halo)
+  const lx = 2.75, ly = 0.58, lz = -1.45, lr = 0.48;
+  for (let i = 0; i < Math.round(460 * DENS); i++) {
+    const a = rnd(0, TAU), r = rnd(0.18, 0.36), y = rnd(-0.14, 0.10);
+    put(PTS, [lx + Math.cos(a) * r, y, lz + Math.sin(a) * r], [0.34, 0.23, 0.15], [0.34, 0.23, 0.15], 0, 0, rand(), 1.05);
+  }
+  for (let i = 0; i < Math.round(2800 * DENS); i++) {
+    const u = rnd(-1, 1), th = rnd(0, TAU), sr = Math.sqrt(1 - u * u);
+    const px = lx + sr * Math.cos(th) * lr, py = ly + u * lr, pz = lz + sr * Math.sin(th) * lr;
+    put(PTS, [px, py, pz], [1.0, 0.88, 0.58], [0.70, 0.90, 1.0], 0, 1.0, rand(), rnd(1.1, 1.65));
+  }
+  for (let i = 0; i < Math.round(520 * DENS); i++) {
+    const u = rnd(-1, 1), th = rnd(0, TAU), sr = Math.sqrt(1 - u * u);
+    const rr = lr * rnd(0.85, 2.05);
+    const px = lx + sr * Math.cos(th) * rr, py = ly + u * rr, pz = lz + sr * Math.sin(th) * rr;
+    put(ADD, [px, py, pz], [1.0, 0.68, 0.28], [0.52, 0.78, 1.0], 0, 1.0, rand(), rnd(1.7, 3.2));
+  }
+
+  // Turntable Plinth & Glowing Cyan-Blue Tonearm
+  for (let i = 0; i < Math.round(3600 * DENS); i++) {
+    const a = rnd(0, TAU), r = rnd(2.16, 2.38), y = rnd(-0.14, 0.02);
+    const isRim = r < 2.26 && y > -0.02;
+    const col = isRim ? [0.50, 0.52, 0.60] : [0.24, 0.18, 0.15];
+    put(PTS, [Math.cos(a) * r, y, Math.sin(a) * r], col, col, 0, 0, rand(), rnd(0.9, 1.3));
+  }
+  const piv = [2.42, 0.10, -0.46], head = [1.26, 0.12, 0.82];
+  for (let i = 0; i < Math.round(680 * DENS); i++) {
+    const t = rand();
+    const px = piv[0] + (head[0] - piv[0]) * t + rnd(-0.02, 0.02);
+    const py = piv[1] + (head[1] - piv[1]) * t + rnd(-0.02, 0.02);
+    const pz = piv[2] + (head[2] - piv[2]) * t + rnd(-0.02, 0.02);
+    const isHead = t > 0.82;
+    const c = isHead ? [0.60, 0.94, 1.0] : [0.44, 0.75, 0.95];
+    put(isHead ? ADD : PTS, [px, py, pz], c, c, 0, 0, rand(), isHead ? 1.75 : 1.2);
+  }
+
+  // --- GROUP 1: SPINNING VINYL RECORD ---
+  const vinylN = Math.round(8500 * DENS);
+  for (let i = 0; i < vinylN; i++) {
+    const a = rnd(0, TAU), r = Math.sqrt(rand()) * 2.22;
+    const groove = 0.5 + 0.5 * Math.sin(r * 95.0);
+    const sheen = Math.pow(Math.abs(Math.cos(a * 2.0 - 0.6)), 3.0);
+    let col;
+    if (r < 0.58) {
+      col = mix3([0.78, 0.94, 0.80], [0.24, 0.48, 0.32], r / 0.58);
+    } else {
+      const v = 0.11 + groove * 0.10 + sheen * 0.25;
+      col = [v * 0.92, v * 0.96, v * 1.08];
+    }
+    put(PTS, [Math.cos(a) * r, 0.02, Math.sin(a) * r], col, col, 1, 0, rand(), rnd(0.9, 1.25));
+  }
+
+  // --- GROUP 2: DENSE ROLLING HILL, CREEK, BRIDGE & DIRT PATH ---
+  const hillN = Math.round(28000 * DENS);
+  for (let i = 0; i < hillN; i++) {
+    const a = rnd(0, TAU), r = Math.sqrt(rand()) * (RIM - 0.04);
+    const x = Math.cos(a) * r, z = Math.sin(a) * r;
+    const y = getHillY(x, z);
+    const creekX = 0.94 - 0.18 * Math.sin(z * 1.7 + 0.8);
+    const dCreek = Math.abs(x - creekX);
+    const isCreek = dCreek < 0.135 && r < RIM - 0.1;
+    const isBank  = !isCreek && dCreek < 0.185 && r < RIM - 0.1 && rand() < 0.35;
+    const isRoad  = !isCreek && !isBank && z > 0.22 && Math.abs(x - 0.10 * Math.sin(z * 2.0)) < 0.13;
+
+    let cSpring, cAutumn, p1;
+    if (isCreek) {
+      const sparkle = rand() < 0.16 ? 1.45 : 1.0;
+      cSpring = [0.22 * sparkle, 0.65 * sparkle, 0.98 * sparkle];
+      cAutumn = [0.26, 0.60, 0.88];
+      p1 = 0.2;
+    } else if (isBank) {
+      const s = rnd(0.45, 0.68);
+      cSpring = [s, s * 0.96, s * 0.90];
+      cAutumn = [s * 0.95, s * 0.90, s * 0.84];
+      p1 = 0.5;
+    } else if (isRoad) {
+      const n = rnd(0.86, 1.15);
+      cSpring = [0.64 * n, 0.52 * n, 0.38 * n];
+      cAutumn = [0.58 * n, 0.46 * n, 0.34 * n];
+      p1 = 0.5;
+    } else {
+      const patch = 0.5 + 0.5 * Math.sin(x * 5.2 + z * 4.1);
+      cSpring = mix3([0.16, 0.44, 0.15], [0.40, 0.72, 0.24], patch * rnd(0.75, 1.15));
+      cAutumn = mix3([0.55, 0.38, 0.14], [0.80, 0.56, 0.18], patch);
+      p1 = 1.0;
+    }
+    const pos = [x, y + 0.025, z];
+    put(PTS, pos, cSpring, cAutumn, 2, p1, rand(), rnd(0.95, 1.35));
+    if (i % 24 === 0) discSamples.push(pos);
+  }
+
+  // Tiny Arched Wooden Bridge over the Creek
+  const bz = 0.52, bx = 0.94 - 0.18 * Math.sin(bz * 1.7 + 0.8), by = getHillY(bx, bz) + 0.075;
+  for (let i = 0; i < Math.round(320 * DENS); i++) {
+    const u = rnd(-0.18, 0.18), v = rnd(-0.07, 0.07);
+    const arch = 0.045 * (1.0 - (u / 0.18) * (u / 0.18));
+    const isRail = Math.abs(v) > 0.058;
+    const py = by + arch + (isRail ? rnd(0, 0.055) : 0);
+    const col = [0.46, 0.30, 0.18];
+    put(PTS, [bx + u, py, bz + v], col, [0.85, 0.90, 0.96], 2, 0.5, rand(), 1.05);
+  }
+
+  // --- GROUP 3: 44 DENSE STONE MASONRY WALL SLABS ---
+  const perSlab = Math.round(440 * DENS);
+  const slabW = (TAU * RIM) / SLABS * 0.94;
+  for (let k = 0; k < SLABS; k++) {
+    const angle = Math.PI / 2 + (k / SLABS) * TAU;
+    const away = Math.min(k, SLABS - k) / (SLABS / 2);
+    const ca = Math.cos(angle), sa = Math.sin(angle);
+    const tx = -sa, tz = ca;
+    const cx = ca * RIM, cz = sa * RIM;
+
+    for (let i = 0; i < perSlab; i++) {
+      const u = rnd(-0.5, 0.5) * slabW;
+      const v = rnd(0, WALL_H);
+      const thick = rnd(-0.075, 0.075);
+      if (k === 0 && Math.abs(u) < 0.085 && v < 0.30) continue;
+
+      const px = cx + tx * u + ca * thick;
+      const py = v + 0.02;
+      const pz = cz + tz * u + sa * thick;
+      const isTop = v > WALL_H - 0.058;
+      // Masonry block pattern
+      const row = Math.floor(v * 14.0);
+      const mortar = (Math.abs((v * 14.0) % 1.0 - 0.5) > 0.44) ? 0.65 : 1.0;
+      const blockTone = 0.80 + 0.28 * Math.sin(row * 17.3 + k * 5.1);
+      const cBase = isTop
+        ? [0.82, 0.80, 0.76]
+        : [0.66 * blockTone * mortar, 0.64 * blockTone * mortar, 0.60 * blockTone * mortar];
+      const n = isTop ? [0, 1, 0] : [ca, 0.2, sa];
+      const col = shade(n, cBase, 0.44);
+      const snowCol = isTop ? [0.94, 0.97, 1.0] : mix3(col, [0.90, 0.94, 1.0], 0.38);
+      put(PTS, [px, py, pz], col, snowCol, 3, away, rand(), isTop ? 1.25 : 1.1);
+      if (isTop && i % 16 === 0) discSamples.push([px, py, pz]);
+    }
+  }
+
+  // --- GROUP 4: GNARLED OAK TREE TRUNK, ROOTS & BRANCHES ---
+  const centerY = getHillY(0, 0) + 0.025;
+  function addBranch(a, b, r0, r1, count) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+    for (let i = 0; i < count; i++) {
+      const t = rand(), ang = rnd(0, TAU);
+      const rad = r0 + (r1 - r0) * t;
+      const wob = 0.025 * Math.sin(t * 9.0 + a[0] * 10.0);
+      const px = a[0] + dx * t + Math.cos(ang) * rad + wob;
+      const py = a[1] + dy * t;
+      const pz = a[2] + dz * t + Math.sin(ang) * rad;
+      const col = shade([Math.cos(ang), 0.2, Math.sin(ang)], [0.46, 0.31, 0.20], 0.38);
+      put(PTS, [px, py, pz], col, col, 4, t, rand(), rnd(1.05, 1.45));
+    }
+  }
+  addBranch([0, centerY, 0], [0, centerY + 0.70, 0], 0.115, 0.058, Math.round(2800 * DENS));
+  for (let r = 0; r < 6; r++) {
+    const ra = (r / 6) * TAU + 0.25;
+    addBranch([0, centerY + 0.13, 0], [Math.cos(ra) * 0.30, centerY - 0.02, Math.sin(ra) * 0.30], 0.048, 0.016, Math.round(340 * DENS));
+  }
+  const boughs = [
+    [[0, centerY + 0.52, 0], [0.36, centerY + 0.88, 0.18]],
+    [[0, centerY + 0.50, 0], [-0.38, centerY + 0.84, -0.14]],
+    [[0, centerY + 0.56, 0], [0.06, centerY + 0.96, -0.36]],
+    [[0, centerY + 0.48, 0], [-0.18, centerY + 0.82, 0.34]],
+    [[0, centerY + 0.60, 0], [0.24, centerY + 1.00, -0.16]],
+    [[0, centerY + 0.54, 0], [-0.24, centerY + 0.94, 0.14]],
+  ];
+  boughs.forEach(([a, b]) => addBranch(a, b, 0.044, 0.016, Math.round(480 * DENS)));
+
+  // --- GROUP 5: LUSH DENSE OAK CANOPY ---
+  const leafN = Math.round(21000 * DENS);
+  for (let i = 0; i < leafN; i++) {
+    const ci = Math.floor(rand() * boughs.length);
+    const tip = boughs[ci][1];
+    const u = rnd(-1, 1), th = rnd(0, TAU), sr = Math.sqrt(1 - u * u);
+    const rad = Math.pow(rand(), 0.55) * 0.46;
+    const px = tip[0] * 0.86 + sr * Math.cos(th) * rad * 1.16;
+    const py = tip[1] + u * rad * 0.72 + 0.08;
+    const pz = tip[2] * 0.86 + sr * Math.sin(th) * rad * 1.16;
+
+    const n = norm([px, py - centerY - 0.65, pz]);
+    const cSpring = shade(n, mix3([0.18, 0.54, 0.18], [0.50, 0.86, 0.30], rand()), 0.42);
+    const cAutumn = shade(n, mix3([0.98, 0.34, 0.10], [1.0, 0.78, 0.18], rand()), 0.50);
+    const born = rand();
+    put(PTS, [px, py, pz], cSpring, cAutumn, 5, born, rand(), rnd(1.1, 1.65));
+    if (i % 24 === 0) discSamples.push([px, py, pz]);
+  }
+
+  // --- GROUP 6 & 7: DETAILED TIMBER COTTAGES, CHIMNEYS, GLOWING WINDOWS & FIRS ---
+  for (let i = 0; i < 18; i++) {
+    const a = -0.65 + (i / 18) * Math.PI * 1.48 + rnd(-0.08, 0.08);
+    const r = rnd(1.18, 1.72);
+    const hx = Math.cos(a) * r, hz = Math.sin(a) * r;
+    if (Math.abs(hx - (0.94 - 0.18 * Math.sin(hz * 1.7 + 0.8))) < 0.27) continue;
+    if (hz > 0.2 && Math.abs(hx) < 0.26) continue;
+
+    const hy = getHillY(hx, hz) + 0.02;
+    const w = rnd(0.15, 0.22), h = rnd(0.12, 0.18), d = rnd(0.15, 0.22);
+    const yaw = rnd(0, TAU), cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const born = rand();
+    const rot = (lx, ly, lz) => [hx + lx * cy - lz * sy, hy + ly, hz + lx * sy + lz * cy];
+
+    // Cottage walls + timber beams
+    for (let k = 0; k < Math.round(280 * DENS); k++) {
+      const face = Math.floor(rand() * 4);
+      let lx, lz;
+      if (face === 0) { lx = rnd(-w/2, w/2); lz = d/2; }
+      else if (face === 1) { lx = rnd(-w/2, w/2); lz = -d/2; }
+      else if (face === 2) { lx = w/2; lz = rnd(-d/2, d/2); }
+      else { lx = -w/2; lz = rnd(-d/2, d/2); }
+      const ly = rnd(0, h);
+      const isBeam = Math.abs(lx) > w * 0.43 || Math.abs(ly - h * 0.5) < 0.014;
+      const col = isBeam ? [0.30, 0.19, 0.12] : [0.92, 0.86, 0.76];
+      put(PTS, rot(lx, ly, lz), col, col, 6, born, rand(), 1.05);
+    }
+    // Pitched red-terracotta roof
+    for (let k = 0; k < Math.round(300 * DENS); k++) {
+      const ry = rnd(0, 0.115), s = 1.0 - ry / 0.115;
+      const lx = rnd(-w * 0.58, w * 0.58) * s, lz = rnd(-d * 0.58, d * 0.58) * s;
+      const cRoof = [rnd(0.76, 0.92), rnd(0.24, 0.34), rnd(0.16, 0.22)];
+      put(PTS, rot(lx, h + ry, lz), cRoof, [0.94, 0.97, 1.0], 6, born, rand(), 1.15);
+    }
+    // Chimney
+    for (let k = 0; k < Math.round(40 * DENS); k++) {
+      put(PTS, rot(w * 0.22 + rnd(-0.018, 0.018), h + rnd(0.04, 0.14), -d * 0.18 + rnd(-0.018, 0.018)), [0.46, 0.42, 0.40], [0.88, 0.92, 0.98], 6, born, rand(), 1.0);
+    }
+    // Warm Glowing Windows (front & side)
+    for (let k = 0; k < Math.round(52 * DENS); k++) {
+      const wx = rnd(-w * 0.20, w * 0.20), wy = rnd(h * 0.30, h * 0.70);
+      put(ADD, rot(wx, wy, d * 0.525), [1.0, 0.84, 0.40], [1.0, 0.68, 0.24], 7, born, rand(), 1.55);
+    }
+  }
+
+  // Evergreen Fir Trees
+  for (let i = 0; i < 26; i++) {
+    const a = rnd(0, TAU), r = rnd(0.95, 1.85);
+    const fx = Math.cos(a) * r, fz = Math.sin(a) * r;
+    if (Math.abs(fx - (0.94 - 0.18 * Math.sin(fz * 1.7 + 0.8))) < 0.22) continue;
+    if (fz > 0.2 && Math.abs(fx) < 0.24) continue;
+    const fy = getHillY(fx, fz) + 0.02, fh = rnd(0.24, 0.38), fr = rnd(0.075, 0.115), born = rand();
+    for (let k = 0; k < Math.round(180 * DENS); k++) {
+      const t = rand(), ang = rnd(0, TAU), rad = (1.0 - t) * fr * rnd(0.55, 1.0);
+      const col = [0.12 + 0.08 * t, 0.36 + 0.18 * t, 0.16 + 0.06 * t];
+      put(PTS, [fx + Math.cos(ang) * rad, fy + t * fh, fz + Math.sin(ang) * rad], col, [0.84, 0.92, 0.98], 6, born, rand(), 1.1);
+    }
+  }
+
+  // --- GROUP 8 & 9: HIGH-DETAIL TWO PEOPLE UNDER THE TREE (HER & HIM) ---
+  const baseZ = 0.23;
+  function addPerson(cx, cz, coatCol, scarfCol, isHer) {
+    const grp = isHer ? 8 : 9;
+    const by = getHillY(cx, cz) + 0.03;
+    // Seated wool coat + scarf
+    for (let i = 0; i < Math.round(920 * DENS); i++) {
+      const t = rand(), ang = rnd(0, TAU);
+      const r = (0.068 - 0.024 * t) * Math.sqrt(rnd(0.55, 1.0));
+      const px = cx + Math.cos(ang) * r, py = by + t * 0.205, pz = cz + Math.sin(ang) * r;
+      const isScarf = t > 0.78;
+      const col = shade([Math.cos(ang), 0.3, Math.sin(ang)], isScarf ? scarfCol : coatCol, 0.48);
+      put(PTS, [px, py, pz], col, col, grp, t, rand(), 1.25);
+    }
+    // Outstretched legs & boots
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < Math.round(180 * DENS); i++) {
+        const t = rand(), ang = rnd(0, TAU), r = 0.019;
+        const px = cx + side * 0.026 + Math.cos(ang) * r;
+        const py = by + 0.022 + Math.sin(ang) * r;
+        const pz = cz + 0.035 + t * 0.13;
+        const col = t > 0.72 ? [0.24, 0.16, 0.11] : mix3(coatCol, [0.18, 0.18, 0.24], 0.5);
+        put(PTS, [px, py, pz], col, col, grp, 0.1, rand(), 1.15);
+      }
+    }
+    // Head + hair / flat cap
+    for (let i = 0; i < Math.round(480 * DENS); i++) {
+      const u = rnd(-1, 1), th = rnd(0, TAU), sr = Math.sqrt(1 - u * u), r = 0.045;
+      const px = cx + sr * Math.cos(th) * r, py = by + 0.245 + u * r, pz = cz + sr * Math.sin(th) * r;
+      const isHair = u > 0.25 || (Math.sin(th) < -0.2);
+      const c = isHair ? (isHer ? [0.30, 0.17, 0.10] : coatCol) : [0.98, 0.86, 0.74];
+      put(PTS, [px, py, pz], c, c, grp, 1.0, rand(), 1.25);
+    }
+  }
+  addPerson(-0.078, baseZ, [0.88, 0.22, 0.30], [1.0, 0.46, 0.50], true);  // Her
+  addPerson( 0.078, baseZ, [0.30, 0.42, 0.58], [0.60, 0.72, 0.86], false); // Him
+
+  // --- GROUP 10: SMALL STONE GRAVE ---
+  const gy = getHillY(0.078, baseZ - 0.02) + 0.03;
+  for (let i = 0; i < Math.round(360 * DENS); i++) {
+    const px = 0.078 + rnd(-0.04, 0.04), py = gy + rnd(0, 0.155), pz = baseZ - 0.02 + rnd(-0.02, 0.02);
+    put(PTS, [px, py, pz], [0.74, 0.74, 0.78], [0.94, 0.97, 1.0], 10, 0, rand(), 1.15);
+  }
+
+  // --- CONNECTING THREADS ---
+  const connN = Math.round(1600 * DENS);
+  for (let i = 0; i < connN; i++) {
+    const a = discSamples[Math.floor(rand() * discSamples.length)];
+    const b = discSamples[Math.floor(rand() * discSamples.length)];
+    if (!a || !b) continue;
+    const dist = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    if (dist < 0.12 || dist > 0.58) continue;
+    const g = rnd(0.45, 0.85);
+    const c = [g * 0.88, g * 0.84, g * 0.95];
+    put(CONN, a, c, c, 2, 1.0, rand(), 1.0);
+    put(CONN, b, c, c, 2, 1.0, rand(), 1.0);
+  }
+
+  // --- GROUP 11: FALLING SNOWFLAKES & FLOATING FIREFLIES ---
+  const partN = Math.round(720 * DENS);
+  for (let i = 0; i < partN; i++) {
+    const a = rnd(0, TAU), r = Math.sqrt(rand()) * 2.7;
+    const px = Math.cos(a) * r, py = rnd(0.05, 3.2), pz = Math.sin(a) * r;
+    const isSnow = i < partN * 0.72;
+    const c1 = isSnow ? [0.92, 0.97, 1.0] : [1.0, 0.88, 0.48];
+    put(ADD, [px, py, pz], c1, c1, 11, isSnow ? 1.0 : 0.0, rand(), isSnow ? rnd(1.5, 2.6) : rnd(1.5, 2.8));
+  }
+}
+buildScene();
+
+// =========================================================================
+// WEBGL SHADERS (NO TAP SHIMMER)
+// =========================================================================
+const VS = `
+precision highp float;
+attribute vec3 aPos, aCol, aCol2;
+attribute vec4 aMeta; // x=grp, y=p1, z=seed, w=size
+
+uniform mat3 uR;
+uniform float uT, uLoopT, uSpin, uF, uAsp, uPs, uMode, uAlpha;
+uniform float uRise, uTree, uAutumn, uSnow, uFlakes, uDusk, uTwo, uLean, uGone, uGrave;
+
+varying vec4 vC;
+
+float ease(float a, float b, float x) {
+  float k = clamp((x - a) / (b - a), 0.0, 1.0);
+  return k * k * (3.0 - 2.0 * k);
+}
+
+vec3 rotY(vec3 p, float a) {
+  float c = cos(a), s = sin(a);
+  return vec3(p.x * c + p.z * s, p.y, -p.x * s + p.z * c);
+}
+
+void main() {
+  float grp = aMeta.x;
+  float p1  = aMeta.y;
+  float sd  = aMeta.z;
+  float sz  = aMeta.w;
+
+  vec3 p = aPos;
+  vec3 col = aCol;
+  float alpha = uAlpha;
+
+  if (grp < 0.5) {
+    if (p1 > 0.5) {
+      col = mix(aCol, aCol2, uSnow);
+      col = mix(col, vec3(1.0, 0.48, 0.18), uDusk);
+      sz *= (0.95 + 0.08 * sin(uT * 2.0 + sd * 20.0));
+    }
+  }
+  else if (abs(grp - 2.0) < 0.5) {
+    p.y *= uRise;
+    alpha *= smoothstep(0.01, 0.25, uRise);
+    if (p1 < 0.35) {
+      col = mix(aCol, vec3(0.75, 0.90, 1.0), uSnow * 0.85);
+    } else {
+      col = mix(aCol, aCol2, uAutumn);
+      col = mix(col, vec3(0.90, 0.94, 1.0), uSnow * 0.90);
+    }
+  }
+  else if (abs(grp - 3.0) < 0.5) {
+    float st = 0.8 + 1.5 * p1;
+    float up = ease(st, st + 1.1, uLoopT);
+    p.y = mix(-0.55, aPos.y, up);
+    alpha *= smoothstep(0.02, 0.25, up);
+    col = mix(aCol, aCol2, uSnow * 0.88);
+  }
+  else if (abs(grp - 4.0) < 0.5) {
+    float sc = max(0.001, uTree);
+    p = vec3(p.x * sc, 0.32 * uRise + (p.y - 0.32) * sc, p.z * sc);
+    alpha *= smoothstep(0.02, 0.25, uTree);
+  }
+  else if (abs(grp - 5.0) < 0.5) {
+    float grow = ease(3.6 + 1.9 * p1, 4.4 + 1.9 * p1, uLoopT);
+    float bare = 1.0 - ease(16.0 + 3.4 * p1, 17.2 + 3.4 * p1, uLoopT)
+                     + ease(33.0 + 2.8 * p1, 34.2 + 2.8 * p1, uLoopT);
+    float vis = grow * clamp(bare, 0.0, 1.0);
+    float sc = max(0.001, vis);
+    p = vec3(p.x * sc, 0.32 * uRise + (p.y - 0.32) * sc, p.z * sc);
+    p.x += sin(uT * 1.4 + sd * 30.0) * 0.016 * vis;
+    p.y += cos(uT * 1.2 + sd * 25.0) * 0.012 * vis;
+    col = mix(aCol, aCol2, uAutumn);
+    alpha *= vis;
+  }
+  else if (abs(grp - 6.0) < 0.5) {
+    float sc = ease(3.4 + 2.4 * p1, 4.4 + 2.4 * p1, uLoopT);
+    p.y = aPos.y * sc;
+    alpha *= sc;
+    col = mix(aCol, aCol2, uSnow * 0.86);
+  }
+  else if (abs(grp - 7.0) < 0.5) {
+    float sc = ease(3.4 + 2.4 * p1, 4.4 + 2.4 * p1, uLoopT);
+    float glow = 0.42 + uDusk * 1.45 + uSnow * 0.6;
+    col = mix(aCol, aCol2, uDusk) * glow;
+    alpha *= sc * min(1.0, glow);
+  }
+  else if (abs(grp - 8.0) < 0.5) {
+    float sc = uTwo;
+    p.x += uLean * 0.044 * p1;
+    p.y = 0.31 * uRise + (p.y - 0.31) * sc;
+    alpha *= sc;
+  }
+  else if (abs(grp - 9.0) < 0.5) {
+    float sc = uTwo;
+    p.y = 0.31 * uRise + (p.y - 0.31) * sc;
+    alpha *= sc * (1.0 - uGone);
+  }
+  else if (abs(grp - 10.0) < 0.5) {
+    p.y = 0.31 * uRise + (p.y - 0.31) * uGrave;
+    col = mix(aCol, aCol2, uSnow * 0.8);
+    alpha *= uGrave;
+  }
+  else if (grp > 10.5) {
+    if (p1 > 0.5) {
+      float fall = mod(aPos.y - uT * (0.42 + 0.35 * sd), 3.1);
+      p.y = fall + 0.05;
+      p.x += sin(uT * 0.9 + sd * 30.0) * 0.16;
+      p.z += cos(uT * 0.8 + sd * 24.0) * 0.16;
+      alpha *= uFlakes * smoothstep(0.05, 0.35, fall) * smoothstep(3.15, 2.5, fall);
+    } else {
+      p.x += sin(uT * 0.5 + sd * 28.0) * 0.25;
+      p.y += sin(uT * 0.7 + sd * 19.0) * 0.20;
+      p.z += cos(uT * 0.45 + sd * 22.0) * 0.25;
+      float tw = 0.35 + 0.65 * sin(uT * 2.8 + sd * 50.0);
+      alpha *= (1.0 - uFlakes * 0.85) * tw * (0.55 + uDusk * 0.7);
+    }
+  }
+
+  if (grp >= 1.0 && grp <= 10.5) {
+    p = rotY(p, -uSpin);
+    col = mix(col, col * vec3(1.22, 0.82, 0.58), uDusk * 0.75);
+  }
+
+  vec3 q = uR * (p - vec3(0.0, 0.42, 0.0));
+  float w = 7.2 - q.z;
+  gl_Position = vec4(q.x * uF / uAsp, (q.y - 0.06) * uF, (-q.z * 0.12) * w, w);
+  gl_PointSize = uPs * sz * 7.2 / max(w, 0.5);
+  vC = vec4(col, alpha);
+}
+`;
+
+const FS = `
+precision mediump float;
+uniform float uMode;
+varying vec4 vC;
+
+void main() {
+  if (vC.a < 0.01) discard;
+  if (uMode > 0.5) {
+    vec2 d = gl_PointCoord - 0.5;
+    float r = dot(d, d) * 4.0;
+    if (r > 1.0) discard;
+    float pwr = uMode > 1.5 ? 2.1 : 1.05;
+    float g = pow(1.0 - r, pwr);
+    gl_FragColor = vec4(vC.rgb * (0.96 + 0.32 * g), vC.a * g);
+  } else {
+    gl_FragColor = vC;
+  }
+}
+`;
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog);
+gl.useProgram(prog);
+
+const loc = {};
+for (const n of ['aPos', 'aCol', 'aCol2', 'aMeta']) loc[n] = gl.getAttribLocation(prog, n);
+const U = {};
+for (const n of [
+  'uR', 'uT', 'uLoopT', 'uSpin', 'uF', 'uAsp', 'uPs', 'uMode', 'uAlpha',
+  'uRise', 'uTree', 'uAutumn', 'uSnow', 'uFlakes', 'uDusk', 'uTwo', 'uLean', 'uGone', 'uGrave'
+]) U[n] = gl.getUniformLocation(prog, n);
+
+function makeBuf(arr) {
+  const b = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, b);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.STATIC_DRAW);
+  return { b, n: arr.length / 13 };
+}
+const B = { pts: makeBuf(PTS), conn: makeBuf(CONN), add: makeBuf(ADD) };
+
+function bind(o) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, o.b);
+  const S = 52;
+  gl.enableVertexAttribArray(loc.aPos);  gl.vertexAttribPointer(loc.aPos,  3, gl.FLOAT, false, S, 0);
+  gl.enableVertexAttribArray(loc.aCol);  gl.vertexAttribPointer(loc.aCol,  3, gl.FLOAT, false, S, 12);
+  gl.enableVertexAttribArray(loc.aCol2); gl.vertexAttribPointer(loc.aCol2, 3, gl.FLOAT, false, S, 24);
+  gl.enableVertexAttribArray(loc.aMeta); gl.vertexAttribPointer(loc.aMeta, 4, gl.FLOAT, false, S, 36);
+}
+
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  cv.width = Math.round(W * DPR);
+  cv.height = Math.round(H * DPR);
+  gl.viewport(0, 0, cv.width, cv.height);
+}
+addEventListener('resize', resize);
+resize();
+
+// Drag to orbit only
+let drag = false, px = 0, py = 0;
+let rotY = 0.0, rotX = 0.54, tRotY = 0.0, tRotX = 0.54;
+
+cv.addEventListener('pointerdown', e => {
+  drag = true; px = e.clientX; py = e.clientY;
+});
+addEventListener('pointerup', () => { drag = false; });
+addEventListener('pointermove', e => {
+  if (!drag) return;
+  tRotY += (e.clientX - px) * 0.006;
+  tRotX = clamp(tRotX + (e.clientY - py) * 0.005, 0.14, 1.05);
+  px = e.clientX; py = e.clientY;
+});
+
+// =========================================================================
+// MAIN 60FPS RENDER LOOP
+// =========================================================================
+let startTime = performance.now(), nextShown = false;
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  const elapsed = (now - startTime) / 1000;
+  const t = elapsed % LOOP;
+
+  if (!nextShown && (elapsed >= LOOP || location.search.includes('unlock=1'))) {
+    nextShown = true;
+    nextBtn.classList.add('show');
+  }
+
+  rotY += (tRotY - rotY) * 0.07;
+  rotX += (tRotX - rotX) * 0.07;
+  const ay = Math.sin(elapsed * 0.22) * 0.08 + rotY;
+  const ax = Math.sin(elapsed * 0.16 + 1.0) * 0.025 + rotX;
+  const cy = Math.cos(ay), sy = Math.sin(ay), cx = Math.cos(ax), sx = Math.sin(ax);
+  const R = [cy, sx * sy, -cx * sy, 0, cx, sx, sy, -sx * cy, cx * cy];
+
+  const asp = cv.width / cv.height;
+  const fov = Math.min(7.2 / 2.55, 7.2 * asp / 2.85);
+  const basePs = Math.max(2.6, Math.min(cv.height, cv.width * 1.15) / 860 * 3.85);
+
+  const riseAmt   = ease(1.0, 3.0, t);
+  const treeAmt   = ease(2.6, 5.0, t);
+  const autumnAmt = ease(13.5, 17.5, t) * (1.0 - ease(32.0, 35.0, t));
+  const snowAmt   = ease(20.0, 24.5, t) * (1.0 - ease(32.0, 36.0, t));
+  const flakesAmt = ease(19.0, 22.0, t) * (1.0 - ease(30.5, 33.0, t));
+  const duskAmt   = ease(39.0, 45.5, t) * (1.0 - ease(46.8, 48.0, t));
+  const twoShow   = ease(5.2, 6.7, t);
+  const leanAmt   = ease(8.6, 11.2, t) * (1.0 - ease(25.4, 28.2, t)) + ease(43.6, 46.2, t);
+  const goneAmt   = ease(27.6, 31.0, t) * (1.0 - ease(42.5, 44.2, t));
+  const graveAmt  = ease(29.2, 33.0, t) * (1.0 - ease(42.0, 43.8, t));
+
+  gl.depthMask(true);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+
+  gl.uniformMatrix3fv(U.uR, false, R);
+  gl.uniform1f(U.uT, elapsed);
+  gl.uniform1f(U.uLoopT, t);
+  gl.uniform1f(U.uSpin, (elapsed / LAP) * TAU);
+  gl.uniform1f(U.uAsp, asp);
+  gl.uniform1f(U.uF, fov);
+  gl.uniform1f(U.uPs, basePs);
+  gl.uniform1f(U.uRise, riseAmt);
+  gl.uniform1f(U.uTree, treeAmt);
+  gl.uniform1f(U.uAutumn, autumnAmt);
+  gl.uniform1f(U.uSnow, snowAmt);
+  gl.uniform1f(U.uFlakes, flakesAmt);
+  gl.uniform1f(U.uDusk, duskAmt);
+  gl.uniform1f(U.uTwo, twoShow);
+  gl.uniform1f(U.uLean, leanAmt);
+  gl.uniform1f(U.uGone, goneAmt);
+  gl.uniform1f(U.uGrave, graveAmt);
+
+  // 1. Main Diorama & Desk Point Cloud
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.depthMask(true);
+  gl.uniform1f(U.uMode, 1.0);
+  gl.uniform1f(U.uAlpha, 0.96);
+  bind(B.pts);
+  gl.drawArrays(gl.POINTS, 0, B.pts.n);
+
+  // 2. Subtle Connecting Threads
+  gl.depthMask(false);
+  gl.uniform1f(U.uMode, 0.0);
+  gl.uniform1f(U.uAlpha, 0.10);
+  bind(B.conn);
+  gl.drawArrays(gl.LINES, 0, B.conn.n);
+
+  // 3. Additive Glow Layer
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+  gl.uniform1f(U.uMode, 2.0);
+  gl.uniform1f(U.uAlpha, 0.92);
+  bind(B.add);
+  gl.drawArrays(gl.POINTS, 0, B.add.n);
+
+  gl.depthMask(true);
+}
+requestAnimationFrame(loop);
+
+nextBtn.addEventListener('click', () => {
+  document.body.classList.add('leaving');
+  setTimeout(() => {
+    if (window.parent && window.parent !== window) window.parent.postMessage({ type: 'goNext' }, '*');
+    else window.location.href = 'page4.html';
+  }, 820);
+});
+</script>
+</body>
+</html>

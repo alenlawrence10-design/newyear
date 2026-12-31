@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>For Kunjipenn · 2027</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&display=swap" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    height: 100dvh;
+    overflow: hidden;
+    background: #060405;
+    color: #fff3ee;
+    font-family: "Cormorant Garamond", Georgia, "Times New Roman", serif;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: opacity 0.85s ease;
+  }
+
+  body.leaving { opacity: 0; }
+
+  canvas#stage {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    z-index: 1;
+  }
+
+  .top-bar {
+    position: fixed;
+    top: calc(16px + env(safe-area-inset-top, 0px));
+    right: 18px;
+    z-index: 40;
+    display: flex;
+    gap: 8px;
+  }
+
+  .chip-btn {
+    padding: 8px 14px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 215, 194, 0.24);
+    background: rgba(16, 10, 10, 0.68);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    color: rgba(255, 240, 232, 0.88);
+    font-family: system-ui, -apple-system, sans-serif;
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: background 0.2s, border-color 0.2s, transform 0.2s;
+  }
+  .chip-btn:hover {
+    background: rgba(235, 145, 92, 0.24);
+    border-color: rgba(255, 228, 210, 0.68);
+  }
+  .chip-btn:active { transform: scale(0.96); }
+
+  #nextBtn {
+    position: fixed;
+    right: 20px;
+    bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+    z-index: 50;
+    opacity: 0;
+    transform: translateY(14px);
+    pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 24px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 218, 194, 0.48);
+    background: rgba(22, 13, 12, 0.78);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    color: #fff6f0;
+    font-family: system-ui, -apple-system, sans-serif;
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    cursor: pointer;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.68), 0 0 22px rgba(245, 165, 108, 0.24);
+    transition: opacity 0.9s ease, transform 0.9s ease, background 0.25s, border-color 0.25s;
+  }
+  #nextBtn.show {
+    opacity: 1;
+    transform: translateY(0);
+    pointer-events: auto;
+  }
+  #nextBtn:hover {
+    background: rgba(235, 150, 92, 0.28);
+    border-color: rgba(255, 234, 218, 0.85);
+  }
+  #nextBtn:active { transform: scale(0.96); }
+</style>
+</head>
+<body>
+
+<canvas id="stage"></canvas>
+
+<div class="top-bar">
+  <button class="chip-btn" id="burnBtn" type="button">Burn Now</button>
+  <button class="chip-btn" id="replayBtn" type="button">Replay</button>
+</div>
+
+<button id="nextBtn" type="button">Next →</button>
+
+<script>
+(() => {
+const canvas = document.getElementById('stage');
+const ctx = canvas.getContext('2d');
+const nextBtn = document.getElementById('nextBtn');
+
+const LETTER_LINES = [
+  'Hey da, Happy New Year.',
+  'I know how heavy the past has been — every silent',
+  'ache, every storm, and every sorrow you carried',
+  'when nobody was watching. This year is going to be',
+  'yours, and it is going to make all of it worth it.',
+  'Just remember this: you are not just one of the good',
+  'things from last year — you are the best thing 2026',
+  'ever gave me, kunje. I am so grateful to have you.',
+  'I only wanted to end 2026 with you, and start 2027 with you.'
+];
+const SALUTATION = 'Aluu !';
+
+let W = 0, H = 0, DPR = 1;
+let letterW = 0, letterH = 0;
+
+const paperBaseCanvas = document.createElement('canvas');
+const pbctx = paperBaseCanvas.getContext('2d');
+const letterCanvas = document.createElement('canvas');
+const lctx = letterCanvas.getContext('2d');
+const burnCanvas = document.createElement('canvas');
+const fctx = burnCanvas.getContext('2d');
+const workCanvas = document.createElement('canvas');
+const wctx = workCanvas.getContext('2d');
+
+const NOISE_W = 220;
+let NOISE_H = 180;
+let burnMap = new Float32Array(NOISE_W * NOISE_H);
+
+function seededNoise(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+function value2D(x, y, seed) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const h = (ix, iy) => {
+    let n = (ix * 374761393 + iy * 668265263 + seed * 1442695041) | 0;
+    n = (n ^ (n >>> 13)) * 1274126177;
+    return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+  };
+  const a = h(xi, yi), b = h(xi + 1, yi), c = h(xi, yi + 1), d = h(xi + 1, yi + 1);
+  return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+}
+
+function buildBurnMap() {
+  NOISE_H = Math.max(80, Math.round(NOISE_W * (letterH / Math.max(1, letterW))));
+  burnCanvas.width = NOISE_W;
+  burnCanvas.height = NOISE_H;
+  burnMap = new Float32Array(NOISE_W * NOISE_H);
+  for (let y = 0; y < NOISE_H; y++) {
+    for (let x = 0; x < NOISE_W; x++) {
+      const u = x / (NOISE_W - 1);
+      const v = y / (NOISE_H - 1);
+      const cornerDist = (1 - u) * 0.52 + (1 - v) * 0.48;
+      const n1 = value2D(u * 7.2, v * 7.2, 13);
+      const n2 = value2D(u * 16.5, v * 16.5, 31) * 0.5;
+      const n3 = value2D(u * 36.0, v * 36.0, 79) * 0.25;
+      const fbm = (n1 + n2 + n3) / 1.75;
+      burnMap[y * NOISE_W + x] = cornerDist * 0.72 + fbm * 0.44;
+    }
+  }
+}
+
+function traceDeckledSheet(c, w, h, inset = 18) {
+  const segs = 64;
+  c.beginPath();
+  for (let i = 0; i <= segs; i++) {
+    const u = i / segs;
+    const x = inset + u * (w - inset * 2);
+    const edge = Math.sin(u * Math.PI);
+    const deckle = (Math.sin(u * 41.0) * 1.8 + Math.cos(u * 89.0) * 1.2 + Math.sin(u * 157.0) * 0.6) * edge;
+    const y = inset + deckle;
+    if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
+  }
+  for (let i = 1; i <= segs; i++) {
+    const u = i / segs;
+    const edge = Math.sin(u * Math.PI);
+    const x = w - inset + (Math.cos(u * 47.0) * 1.7 + Math.sin(u * 113.0) * 0.8) * edge;
+    const y = inset + u * (h - inset * 2);
+    c.lineTo(x, y);
+  }
+  for (let i = segs - 1; i >= 0; i--) {
+    const u = i / segs;
+    const edge = Math.sin(u * Math.PI);
+    const x = inset + u * (w - inset * 2);
+    const y = h - inset + (Math.sin(u * 43.0 + 1.2) * 1.9 + Math.cos(u * 97.0) * 0.9) * edge;
+    c.lineTo(x, y);
+  }
+  for (let i = segs - 1; i >= 1; i--) {
+    const u = i / segs;
+    const edge = Math.sin(u * Math.PI);
+    const x = inset + (Math.sin(u * 53.0 + 2.4) * 1.7 + Math.cos(u * 107.0) * 0.8) * edge;
+    const y = inset + u * (h - inset * 2);
+    c.lineTo(x, y);
+  }
+  c.closePath();
+}
+
+function bakePaperBase() {
+  paperBaseCanvas.width = Math.round(letterW * DPR);
+  paperBaseCanvas.height = Math.round(letterH * DPR);
+  pbctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  pbctx.clearRect(0, 0, letterW, letterH);
+
+  pbctx.save();
+  pbctx.shadowColor = 'rgba(0, 0, 0, 0.82)';
+  pbctx.shadowBlur = 42;
+  pbctx.shadowOffsetY = 18;
+  traceDeckledSheet(pbctx, letterW, letterH, 18);
+  pbctx.fillStyle = '#e8dcc8';
+  pbctx.fill();
+  pbctx.restore();
+
+  pbctx.save();
+  traceDeckledSheet(pbctx, letterW, letterH, 18);
+  pbctx.clip();
+
+  const grad = pbctx.createLinearGradient(0, 0, letterW, letterH);
+  grad.addColorStop(0, '#f6efe2');
+  grad.addColorStop(0.45, '#ede0cc');
+  grad.addColorStop(0.85, '#dfccb2');
+  grad.addColorStop(1, '#d2bc9e');
+  pbctx.fillStyle = grad;
+  pbctx.fillRect(0, 0, letterW, letterH);
+
+  const bw = Math.min(340, Math.round(letterW * 0.65));
+  const bh = Math.min(340, Math.round(letterH * 0.65));
+  const bump = document.createElement('canvas');
+  bump.width = bw; bump.height = bh;
+  const bctx = bump.getContext('2d');
+  const img = bctx.createImageData(bw, bh);
+  const d = img.data;
+  const rnd = seededNoise(20270101);
+
+  for (let y = 0; y < bh; y++) {
+    for (let x = 0; x < bw; x++) {
+      const h0 = value2D(x * 0.18, y * 0.18, 7) * 0.6 + value2D(x * 0.55, y * 0.55, 19) * 0.4;
+      const hx = value2D((x + 1) * 0.18, y * 0.18, 7) * 0.6 + value2D((x + 1) * 0.55, y * 0.55, 19) * 0.4;
+      const hy = value2D(x * 0.18, (y + 1) * 0.18, 7) * 0.6 + value2D(x * 0.55, (y + 1) * 0.55, 19) * 0.4;
+      const lit = (hx - h0) * 1.4 + (hy - h0) * 1.1;
+      const speck = rnd() > 0.992 ? -42 : (rnd() - 0.5) * 18;
+      const v = Math.max(0, Math.min(255, Math.round(128 + lit * 95 + speck)));
+      const idx = (y * bw + x) * 4;
+      d[idx] = v;
+      d[idx + 1] = Math.max(0, v - 5);
+      d[idx + 2] = Math.max(0, v - 14);
+      d[idx + 3] = 52;
+    }
+  }
+  bctx.putImageData(img, 0, 0);
+  pbctx.drawImage(bump, 0, 0, letterW, letterH);
+
+  pbctx.lineWidth = 0.6;
+  for (let i = 0; i < 420; i++) {
+    const fx = rnd() * letterW;
+    const fy = rnd() * letterH;
+    const ang = rnd() * Math.PI * 2;
+    const len = 3 + rnd() * 11;
+    pbctx.strokeStyle = rnd() > 0.5 ? 'rgba(255, 250, 240, 0.22)' : 'rgba(110, 78, 52, 0.14)';
+    pbctx.beginPath();
+    pbctx.moveTo(fx, fy);
+    pbctx.lineTo(fx + Math.cos(ang) * len, fy + Math.sin(ang) * len);
+    pbctx.stroke();
+  }
+
+  const vig = pbctx.createRadialGradient(
+    letterW * 0.5, letterH * 0.48, letterW * 0.16,
+    letterW * 0.5, letterH * 0.5, letterW * 0.68
+  );
+  vig.addColorStop(0, 'rgba(255, 250, 240, 0)');
+  vig.addColorStop(0.72, 'rgba(150, 104, 68, 0.08)');
+  vig.addColorStop(1, 'rgba(98, 62, 38, 0.32)');
+  pbctx.fillStyle = vig;
+  pbctx.fillRect(0, 0, letterW, letterH);
+
+  for (const frac of [0.34, 0.67]) {
+    const cy = Math.round(letterH * frac);
+    pbctx.strokeStyle = 'rgba(82, 54, 36, 0.16)';
+    pbctx.lineWidth = 1.2;
+    pbctx.beginPath(); pbctx.moveTo(18, cy); pbctx.lineTo(letterW - 18, cy); pbctx.stroke();
+    pbctx.strokeStyle = 'rgba(255, 250, 240, 0.32)';
+    pbctx.lineWidth = 1.0;
+    pbctx.beginPath(); pbctx.moveTo(18, cy + 1.5); pbctx.lineTo(letterW - 18, cy + 1.5); pbctx.stroke();
+  }
+
+  pbctx.strokeStyle = 'rgba(255, 248, 236, 0.45)';
+  pbctx.lineWidth = 1.5;
+  traceDeckledSheet(pbctx, letterW, letterH, 19);
+  pbctx.stroke();
+
+  pbctx.font = 'italic 13px "Cormorant Garamond", Georgia, serif';
+  pbctx.fillStyle = 'rgba(88, 58, 44, 0.62)';
+  pbctx.textAlign = 'right';
+  pbctx.fillText('31 December 2026 · Midnight', letterW - 44, 48);
+
+  pbctx.restore();
+}
+
+function renderLetterContent(writeProg, signAlpha) {
+  lctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  lctx.clearRect(0, 0, letterW, letterH);
+  lctx.drawImage(paperBaseCanvas, 0, 0, letterW, letterH);
+
+  lctx.save();
+  traceDeckledSheet(lctx, letterW, letterH, 18);
+  lctx.clip();
+
+  const fullText = LETTER_LINES.join('\n');
+  let budget = Math.floor(writeProg * fullText.length);
+
+  const nLines = LETTER_LINES.length;
+  const availH = letterH - 165;
+  const lineHeight = Math.min(36, Math.max(22, availH / nLines));
+  const fontSize = Math.max(15, Math.min(23, lineHeight * 0.68, letterW * 0.039));
+  const startX = 48;
+  const maxTextW = letterW - 96;
+  const startY = 82;
+
+  lctx.textAlign = 'left';
+  lctx.textBaseline = 'alphabetic';
+
+  let penX = startX, penY = startY, penActive = false;
+
+  LETTER_LINES.forEach((rawLine, idx) => {
+    const take = Math.max(0, Math.min(rawLine.length, budget));
+    budget -= rawLine.length;
+    if (take <= 0) return;
+
+    const shown = rawLine.slice(0, take);
+    const y = startY + idx * lineHeight;
+
+    lctx.strokeStyle = 'rgba(128, 92, 68, 0.12)';
+    lctx.lineWidth = 0.8;
+    lctx.beginPath();
+    lctx.moveTo(startX, y + 6);
+    lctx.lineTo(letterW - 48, y + 6);
+    lctx.stroke();
+
+    lctx.font = `italic 500 ${fontSize}px "Cormorant Garamond", Georgia, serif`;
+    lctx.fillStyle = 'rgba(42, 22, 24, 0.22)';
+    lctx.fillText(shown, startX + 0.5, y + 0.6, maxTextW);
+
+    lctx.fillStyle = 'rgba(28, 17, 20, 0.92)';
+    lctx.fillText(shown, startX, y, maxTextW);
+
+    if (take < rawLine.length || idx === LETTER_LINES.length - 1) {
+      penX = startX + Math.min(maxTextW, lctx.measureText(shown).width);
+      penY = y;
+      penActive = writeProg < 1;
+    }
+  });
+
+  if (signAlpha > 0) {
+    lctx.save();
+    lctx.globalAlpha = signAlpha;
+    lctx.font = `italic 600 ${Math.max(17, fontSize * 0.95)}px "Cormorant Garamond", Georgia, serif`;
+    lctx.fillStyle = 'rgba(56, 30, 28, 0.88)';
+    lctx.textAlign = 'right';
+    lctx.fillText(SALUTATION, letterW - 48, letterH - 44);
+    lctx.restore();
+  }
+
+  lctx.restore();
+  return { penX, penY, penActive, fontSize };
+}
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth;
+  H = innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  letterW = Math.min(W * 0.92, 640);
+  letterH = Math.min(H * 0.78, 560);
+  letterCanvas.width = Math.round(letterW * DPR);
+  letterCanvas.height = Math.round(letterH * DPR);
+  workCanvas.width = letterCanvas.width;
+  workCanvas.height = letterCanvas.height;
+
+  buildBurnMap();
+  bakePaperBase();
+}
+addEventListener('resize', resize);
+resize();
+
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready.then(() => bakePaperBase());
+}
+
+const embers = [];
+function spawnEmbers(x, y, count, isAsh = false) {
+  for (let i = 0; i < count; i++) {
+    const ang = -Math.PI * 0.5 + (Math.random() - 0.5) * (isAsh ? 1.5 : 0.95);
+    const spd = isAsh ? (14 + Math.random() * 38) : (35 + Math.random() * 115);
+    embers.push({
+      x, y,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd - (isAsh ? 6 : 26),
+      r: isAsh ? (1.4 + Math.random() * 2.4) : (0.9 + Math.random() * 2.2),
+      life: 0,
+      maxLife: isAsh ? (1.3 + Math.random() * 1.4) : (0.55 + Math.random() * 0.95),
+      hot: !isAsh && Math.random() > 0.25,
+      ash: isAsh,
+      rot: Math.random() * Math.PI * 2
+    });
+  }
+}
+
+let startMs = performance.now();
+let lastMs = startMs;
+let forcedBurnStart = null;
+let nextShown = false;
+
+function replay() {
+  startMs = performance.now();
+  lastMs = startMs;
+  forcedBurnStart = null;
+  embers.length = 0;
+}
+
+function triggerBurnNow() {
+  if (forcedBurnStart === null) forcedBurnStart = performance.now();
+}
+
+function drawLetter(t, lx, ly, burnProgress) {
+  const writeProg = Math.max(0, Math.min(1, (t - 0.5) / 10.5));
+  const signAlpha = Math.max(0, Math.min(1, (t - 10.8) / 1.4));
+  const { penX, penY, penActive, fontSize } = renderLetterContent(writeProg, signAlpha);
+
+  if (burnProgress <= 0) {
+    ctx.save();
+    ctx.drawImage(letterCanvas, lx, ly, letterW, letterH);
+    if (penActive) {
+      const gx = lx + penX;
+      const gy = ly + penY - fontSize * 0.35;
+      const g = ctx.createRadialGradient(gx, gy, 0, gx, gy, 20);
+      g.addColorStop(0, 'rgba(255, 212, 165, 0.55)');
+      g.addColorStop(1, 'rgba(255, 212, 165, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(gx, gy, 20, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    return;
+  }
+
+  const thresh = burnProgress * 1.18;
+  const band = 0.085;
+  const img = fctx.createImageData(NOISE_W, NOISE_H);
+  const px = img.data;
+
+  for (let y = 0; y < NOISE_H; y++) {
+    for (let x = 0; x < NOISE_W; x++) {
+      const v = burnMap[y * NOISE_W + x];
+      const delta = thresh - v;
+      const idx = (y * NOISE_W + x) * 4;
+
+      if (delta > band) {
+        px[idx + 3] = 0;
+      } else if (delta > 0) {
+        const edge = 1 - delta / band;
+        const spark = Math.pow(edge, 2.2);
+        px[idx]     = Math.min(255, Math.round(28 + spark * 227));
+        px[idx + 1] = Math.min(255, Math.round(14 + spark * 138));
+        px[idx + 2] = Math.min(255, Math.round(12 + spark * 34));
+        px[idx + 3] = Math.round(edge * 235);
+        if (edge > 0.45 && Math.random() < 0.022) {
+          spawnEmbers(lx + (x / NOISE_W) * letterW, ly + (y / NOISE_H) * letterH, 1, Math.random() < 0.35);
+        }
+      } else {
+        const scorch = Math.exp(delta * 26) * 0.42;
+        px[idx]     = Math.round(238 - scorch * 150);
+        px[idx + 1] = Math.round(218 - scorch * 175);
+        px[idx + 2] = Math.round(192 - scorch * 175);
+        px[idx + 3] = 255;
+      }
+    }
+  }
+  fctx.putImageData(img, 0, 0);
+
+  wctx.clearRect(0, 0, workCanvas.width, workCanvas.height);
+  wctx.drawImage(letterCanvas, 0, 0);
+  wctx.globalCompositeOperation = 'destination-in';
+  wctx.drawImage(burnCanvas, 0, 0, workCanvas.width, workCanvas.height);
+  wctx.globalCompositeOperation = 'source-over';
+
+  ctx.save();
+  ctx.drawImage(workCanvas, lx, ly, letterW, letterH);
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.filter = 'blur(7px)';
+  ctx.globalAlpha = 0.65;
+  ctx.drawImage(burnCanvas, lx, ly, letterW, letterH);
+  ctx.restore();
+}
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  const dt = Math.min(0.05, (now - lastMs) / 1000);
+  lastMs = now;
+  const t = (now - startMs) / 1000;
+
+  if (!nextShown && (t >= 12.2 || location.search.includes('unlock=1'))) {
+    nextShown = true;
+    nextBtn.classList.add('show');
+  }
+
+  const flicker = 0.94 + 0.06 * Math.sin(t * 7.3) * Math.cos(t * 11.1);
+  const lamp = ctx.createRadialGradient(
+    W * 0.5 + Math.sin(t * 1.4) * 14, H * 0.44, 24,
+    W * 0.5, H * 0.48, Math.max(W, H) * 0.74
+  );
+  lamp.addColorStop(0, `rgba(${Math.round(42 * flicker)}, ${Math.round(26 * flicker)}, ${Math.round(20 * flicker)}, 1)`);
+  lamp.addColorStop(0.55, '#0c080a');
+  lamp.addColorStop(1, '#030204');
+  ctx.fillStyle = lamp;
+  ctx.fillRect(0, 0, W, H);
+
+  let burnProgress = 0;
+  if (forcedBurnStart !== null) {
+    burnProgress = Math.max(0, Math.min(1, (now - forcedBurnStart) / 3800));
+  } else if (t > 18.5) {
+    burnProgress = Math.max(0, Math.min(1, (t - 18.5) / 4.2));
+  }
+
+  const lx = (W - letterW) * 0.5;
+  const ly = (H - letterH) * 0.5 + Math.sin(t * 0.65) * 3.0;
+
+  if (burnProgress < 1) {
+    drawLetter(t, lx, ly, burnProgress);
+  }
+
+  for (let i = embers.length - 1; i >= 0; i--) {
+    const e = embers[i];
+    e.life += dt;
+    if (e.life >= e.maxLife) { embers.splice(i, 1); continue; }
+    e.x += e.vx * dt;
+    e.y += e.vy * dt;
+    e.vx += Math.sin(now * 0.005 + i * 1.7) * 24 * dt;
+    e.rot += 2.6 * dt;
+    const a = 1 - e.life / e.maxLife;
+    ctx.save();
+    ctx.translate(e.x, e.y);
+    ctx.rotate(e.rot);
+    if (e.ash) {
+      ctx.fillStyle = `rgba(42, 28, 26, ${a * 0.85})`;
+      ctx.fillRect(-e.r, -e.r * 0.55, e.r * 2, e.r * 1.1);
+    } else {
+      ctx.fillStyle = e.hot ? `rgba(255, 185, 86, ${a})` : `rgba(235, 86, 42, ${a * 0.9})`;
+      ctx.beginPath();
+      ctx.arc(0, 0, e.r * (0.55 + 0.45 * a), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+requestAnimationFrame(loop);
+
+nextBtn.addEventListener('click', () => {
+  document.body.classList.add('leaving');
+  setTimeout(() => {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: 'goNext' }, '*');
+    } else {
+      window.location.href = 'page7.html';
+    }
+  }, 820);
+});
+
+document.getElementById('burnBtn').addEventListener('click', triggerBurnNow);
+document.getElementById('replayBtn').addEventListener('click', replay);
+})();
+</script>
+</body>
+</html>
